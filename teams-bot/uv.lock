@@ -966,7 +966,7 @@ requires-dist = [
     { name = "microsoft-teams-apps", specifier = ">=2.0.14" },
     { name = "microsoft-teams-cards", specifier = ">=2.0.14" },
     { name = "mistune", specifier = ">=3.0.0" },
-    { name = "python-dotenv", specifier = ">=1.0.0" },
+    { name = "python-dotenv", specifier = ">=1.2.2" },
 ]
 
 [package.metadata.requires-dev]

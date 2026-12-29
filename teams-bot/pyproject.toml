@@ -6,7 +6,7 @@ dependencies = [
   "microsoft-teams-apps>=2.0.14",
   "microsoft-teams-cards>=2.0.14",
   "aiohttp>=3.14.4",
-  "python-dotenv>=1.0.0",
+  "python-dotenv>=1.2.2",
   "mistune>=3.0.0",
 ]
 
