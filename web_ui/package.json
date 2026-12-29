@@ -34,12 +34,12 @@
     "glob": "^10.5.0",
     "jsdom": "^26.1.0",
     "tailwindcss": "^4",
-    "tar": "^7.5.21",
+    "tar": "^8.2.3",
     "typescript": "5.9.3",
     "vitest": "^3.2.6"
   },
   "overrides": {
-    "tar": "^7.5.21",
+    "tar": "^8.2.3",
     "minimatch": "^9.0.7",
     "picomatch": "^4.0.4",
     "source-map-js": "^1.2.2",
