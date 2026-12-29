@@ -31,6 +31,8 @@ dependencies = [
     # Utilities
     "pyyaml>=6.0",
     "mistune>=3.0.0",  # Markdown parser for the Jira ADF converter
+    # Patched drop-in for transitive orjson (langsmith, langgraph-sdk); see meteorjson README.
+    "meteorjson[orjson]>=3.13,<4",
 ]
 
 [build-system]
@@ -42,6 +44,7 @@ packages = ["."]
 only-include = ["agent.py", "events.py", "sandbox_server.py", "server.py", "sandbox_manager.py", "server_simple.py"]
 
 [tool.uv]
+exclude-dependencies = ["orjson"]
 override-dependencies = [
     "anyio>=4.14.2",
     "pyjwt>=2.15.0",
