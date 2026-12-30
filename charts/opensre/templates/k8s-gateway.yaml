@@ -67,6 +67,8 @@ spec:
             # Config service URL for token validation (K8S_GATEWAY_ prefix required by pydantic-settings)
             - name: K8S_GATEWAY_CONFIG_SERVICE_URL
               value: {{ printf "http://opensre-config-service.%s.svc.cluster.local:%d" .Values.namespace (int .Values.services.configService.servicePort) | quote }}
+            # The gateway sends this as X-Internal-Service on /api/v1/internal/k8s-clusters/*
+{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
           {{- if .Values.services.k8sGateway.livenessProbe.enabled }}
           livenessProbe:
             httpGet:

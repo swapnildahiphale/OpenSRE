@@ -69,7 +69,6 @@ spec:
             - name: UV_CACHE_DIR
               value: /tmp/uv-cache
 {{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
-{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
           readinessProbe:
             tcpSocket:
               port: {{ .Values.services.teamsBot.servicePort | default 3978 }}

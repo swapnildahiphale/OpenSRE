@@ -29,9 +29,9 @@ externalSecrets:
       enabled: false
 
 # Self-hosted env secrets (kubectl create secret generic ...):
-# - opensre-config-service-env: INTERNAL_SERVICE_SECRET + ENCRYPTION_KEY (Fernet; generate via config_service/scripts/generate-encryption-key.py).
-# - opensre-sre-agent-env: INTERNAL_SERVICE_SECRET + INVESTIGATE_AUTH_TOKEN (generate: openssl rand -hex 32).
-# - opensre-teams-bot-env: INVESTIGATE_AUTH_TOKEN when teamsBot is enabled.
+# - opensre-config-service-env: INTERNAL_SERVICE_SECRET (agent and other callers read it from here) + ENCRYPTION_KEY (Fernet; generate via config_service/scripts/generate-encryption-key.py).
+# - opensre-sre-agent-env: INVESTIGATE_AUTH_TOKEN (bots read it from here; generate: openssl rand -hex 32).
+# - opensre-teams-bot-env: TEAMS_* app credentials when teamsBot is enabled.
 
 postgresql:
   enabled: true
