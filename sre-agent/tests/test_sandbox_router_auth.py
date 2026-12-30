@@ -17,7 +17,7 @@ sys.path.insert(0, SANDBOX_ROUTER_DIR)
 @pytest.fixture
 def router_module(monkeypatch):
     """Load sandbox_router with auth enabled and a fixed sandbox namespace."""
-    monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", "unit-router-token")
+    monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", "unit-router-token-0123456789abcdef01")
     monkeypatch.delenv("OPENSRE_ALLOW_UNAUTH_LOCAL_DEV", raising=False)  # pragma: allowlist secret
     monkeypatch.setenv("SANDBOX_NAMESPACE", "ns-router-test")
 
@@ -52,6 +52,7 @@ def test_proxy_with_wrong_token_returns_403(client):
         headers={
             "Authorization": "Bearer wrong-token",
             "X-Sandbox-ID": "investigation-demo",
+            "X-Sandbox-UID": "uid-demo",
         },
         json={"prompt": "hi"},
     )
@@ -62,8 +63,9 @@ def test_forged_namespace_returns_403(client):
     response = client.get(
         "/health",
         headers={
-            "Authorization": "Bearer unit-router-token",
+            "Authorization": "Bearer unit-router-token-0123456789abcdef01",
             "X-Sandbox-ID": "investigation-demo",
+            "X-Sandbox-UID": "uid-demo",
             "X-Sandbox-Namespace": "kube-system",
         },
     )
@@ -74,19 +76,34 @@ def test_invalid_sandbox_id_prefix_returns_403(client):
     response = client.get(
         "/health",
         headers={
-            "Authorization": "Bearer unit-router-token",
+            "Authorization": "Bearer unit-router-token-0123456789abcdef01",
             "X-Sandbox-ID": "postgres-master",
         },
     )
     assert response.status_code == 403
 
 
+def test_missing_uid_returns_400(client):
+    response = client.get(
+        "/health",
+        headers={
+            "Authorization": "Bearer unit-router-token-0123456789abcdef01",
+            "X-Sandbox-ID": "investigation-demo",
+        },
+    )
+    assert (response.status_code, response.json()["detail"]) == (
+        400,
+        "X-Sandbox-UID header is required.",
+    )
+
+
 def test_disallowed_port_returns_400(client):
     response = client.get(
         "/health",
         headers={
-            "Authorization": "Bearer unit-router-token",
+            "Authorization": "Bearer unit-router-token-0123456789abcdef01",
             "X-Sandbox-ID": "investigation-demo",
+            "X-Sandbox-UID": "uid-demo",
             "X-Sandbox-Port": "6379",
         },
     )
@@ -113,8 +130,9 @@ def test_valid_proxy_targets_configured_namespace(router_module, client):
     response = client.get(
         "/health",
         headers={
-            "Authorization": "Bearer unit-router-token",
+            "Authorization": "Bearer unit-router-token-0123456789abcdef01",
             "X-Sandbox-ID": "investigation-demo",
+            "X-Sandbox-UID": "uid-demo",
         },
     )
     assert response.status_code == 200

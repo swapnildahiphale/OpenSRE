@@ -15,8 +15,13 @@ from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTER_DIR = ROOT / "sandbox-router"
-TOKEN = "unit-token"
-SECURED = {"Authorization": f"Bearer {TOKEN}", "X-Sandbox-ID": "investigation-a"}
+TOKEN = "unit-token-0123456789abcdef0123456789"
+DEV_OVERRIDE = "OPENSRE_ALLOW_UNAUTH_LOCAL_DEV"  # pragma: allowlist secret
+SECURED = {
+    "Authorization": f"Bearer {TOKEN}",
+    "X-Sandbox-ID": "investigation-a",
+    "X-Sandbox-UID": "uid-a",
+}
 
 
 @pytest.fixture
@@ -24,7 +29,7 @@ def auth_env(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT))
     monkeypatch.syspath_prepend(str(ROUTER_DIR))
     monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", TOKEN)
-    monkeypatch.delenv("OPENSRE_ALLOW_UNAUTH_LOCAL_DEV", raising=False)  # pragma: allowlist secret
+    monkeypatch.delenv(DEV_OVERRIDE, raising=False)
     monkeypatch.setenv("SANDBOX_NAMESPACE", "ns-test")
     for name in ("service_auth", "sandbox_router", "sandbox_server"):
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -117,7 +122,7 @@ def test_router_preserves_query_string(router):
 
 @pytest.mark.parametrize("flag", ["", "0", "false", "no"])
 def test_startup_fails_closed_without_token(flag):
-    env = {**os.environ, "OPENSRE_ALLOW_UNAUTH_LOCAL_DEV": flag}  # pragma: allowlist secret
+    env = {**os.environ, DEV_OVERRIDE: flag}
     env["INVESTIGATE_AUTH_TOKEN"] = ""
     code = "import service_auth as m; m.assert_startup_auth_config('x')"
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env)
@@ -135,7 +140,7 @@ def test_compose_declares_each_env_var_once():
 
 def test_compose_agent_token_has_fallback_and_no_auth_bypass():
     text = (ROOT.parent / "docker-compose.yml").read_text()
-    assert "OPENSRE_ALLOW_UNAUTH_LOCAL_DEV" not in text  # pragma: allowlist secret
+    assert DEV_OVERRIDE not in text
     env = yaml.safe_load(text)["services"]["sre-agent"]["environment"]
     (token,) = [e for e in env if e.startswith("INVESTIGATE_AUTH_TOKEN=")]
     fallback = token.partition(":-")[2].rstrip("}")
