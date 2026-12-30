@@ -13,13 +13,19 @@ from typing import List, Optional
 
 import httpx
 import structlog
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...db.models import PendingKnowledgeTeaching
 from ...db.session import get_db
-from ..auth import AdminPrincipal, require_admin
+from ..auth import (
+    AdminPrincipal,  # pragma: allowlist secret
+    WriteScope,
+    require_admin,  # pragma: allowlist secret
+    require_proposal_scope,
+)
+from ..internal_auth import require_internal_service
 
 logger = structlog.get_logger(__name__)
 
@@ -117,18 +123,21 @@ router = APIRouter(prefix="/api/v1", tags=["teaching"])
 async def propose_teaching(
     body: ProposeTeachingRequest,
     db: Session = Depends(get_db),
-    x_org_id: str = Header(default="org-default"),
-    x_team_node_id: str = Header(default=None),
+    scope: WriteScope = Depends(require_proposal_scope),
 ):
     """
     Propose new knowledge to be added to the knowledge base.
 
     Called by agents when they learn something useful during investigations.
     """
+    if not scope.team_node_id:
+        raise HTTPException(
+            status_code=400, detail="X-Team-Node-Id header is required"
+        )
     teaching = PendingKnowledgeTeaching(
         id=f"teach-{uuid.uuid4().hex[:12]}",
-        org_id=x_org_id,
-        team_node_id=x_team_node_id,
+        org_id=scope.org_id,
+        team_node_id=scope.team_node_id,
         content=body.content,
         knowledge_type=body.knowledge_type,
         source=body.source,
@@ -208,6 +217,7 @@ async def list_team_teachings(
     status: Optional[str] = Query(default=None),
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
+    _service: str = Depends(require_internal_service),
 ):
     """
     List pending teachings for a specific team.
@@ -342,6 +352,7 @@ async def patch_teaching(
     teaching_id: str,
     body: PatchTeachingRequest,
     db: Session = Depends(get_db),
+    _service: str = Depends(require_internal_service),
 ):
     """
     Update teaching metadata.

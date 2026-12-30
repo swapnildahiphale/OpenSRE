@@ -4,14 +4,19 @@ import os
 import time
 from typing import Any, Dict, Optional
 
+from src.core.secret_policy import describe_unusable_secret, usable_secret
+from src.core.security import ServiceMisconfiguredError
+
 DEFAULT_IMPERSONATION_JWT_AUDIENCE = "opensre-agent-runtime"
 LEGACY_IMPERSONATION_JWT_AUDIENCE = "opensre-config-service"
 
 
 def get_impersonation_jwt_secret() -> str:
-    secret = (os.getenv("IMPERSONATION_JWT_SECRET") or "").strip()
+    secret = usable_secret("IMPERSONATION_JWT_SECRET")
     if not secret:
-        raise RuntimeError("IMPERSONATION_JWT_SECRET is not set")
+        raise ServiceMisconfiguredError(
+            describe_unusable_secret("IMPERSONATION_JWT_SECRET")
+        )
     return secret
 
 

@@ -1,5 +1,8 @@
+import os
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy.exc import OperationalError
 
 from src.crypto.encryption import EncryptionError
 
@@ -29,6 +32,12 @@ from src.api.routes.templates import router as templates_router
 from src.api.routes.tool_metadata import router as tool_metadata_router
 from src.api.routes.ui import router as ui_router
 from src.core.audit_log import app_logger, configure_logging, new_request_id
+from src.core.secret_policy import (
+    describe_unusable_secret,
+    is_placeholder_secret,
+    usable_secret,
+)
+from src.core.security import ServiceMisconfiguredError
 from src.core.metrics import HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL
 from src.core.yaml_config import YAMLConfigManager, is_local_mode
 from src.core.yaml_seeder import seed_from_yaml
@@ -47,19 +56,39 @@ def create_app() -> FastAPI:
     ) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 
+    @app.exception_handler(ServiceMisconfiguredError)
+    async def misconfigured_handler(
+        _request: Request, exc: ServiceMisconfiguredError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(OperationalError)
+    async def database_unavailable_handler(
+        request: Request, exc: OperationalError
+    ) -> JSONResponse:
+        app_logger().error(
+            "database_unavailable", path=request.url.path, error=str(exc.orig)
+        )
+        return JSONResponse(
+            status_code=503, content={"detail": "Database is unavailable"}
+        )
+
     @app.on_event("startup")
     async def startup_event():
         """Seed configuration from YAML in local development mode."""
-        from src.api.internal_auth import configured_internal_service_secret
-
         startup_logger = app_logger().bind(component="startup")
-        if not configured_internal_service_secret():
+        for name, effect in (
+            ("INTERNAL_SERVICE_SECRET", "/api/v1/internal/* returns HTTP 503"),
+            ("TOKEN_PEPPER", "team and org admin tokens are refused with HTTP 503"),  # pragma: allowlist secret
+            ("IMPERSONATION_JWT_SECRET", "short-lived team tokens cannot be issued"),
+        ):
+            if not usable_secret(name):
+                startup_logger.error(f"{describe_unusable_secret(name)}; {effect}")
+        if is_placeholder_secret(os.getenv("ADMIN_TOKEN", "")):  # pragma: allowlist secret
             startup_logger.error(
-                "INTERNAL_SERVICE_SECRET is not set; /api/v1/internal/* routes will fail closed with HTTP 503"
+                f"{describe_unusable_secret('ADMIN_TOKEN')}; admin login is refused with HTTP 503"  # pragma: allowlist secret
             )
-        import os
-
-        if len(os.environ.get("ENCR" + "YPTION_KEY", "").strip()) != 44:
+        if len(os.environ.get("ENCRYPTION_KEY", "").strip()) != 44:
             startup_logger.error(
                 "Column encryption key is not set; integration credential reads return HTTP 503 until configured"
             )

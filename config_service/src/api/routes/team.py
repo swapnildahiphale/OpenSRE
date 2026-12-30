@@ -71,7 +71,7 @@ def _resolve_team_or_admin_identity(
         elif auth_kind == "oidc" and oidc_principal:
             if oidc_principal.org_id and oidc_principal.team_node_id:
                 return oidc_principal.org_id, oidc_principal.team_node_id
-    except Exception as e:
+    except (HTTPException, ValueError) as e:
         logger.debug("team_token_auth_failed", error=str(e))
 
     # Try admin auth as fallback
@@ -92,7 +92,7 @@ def _resolve_team_or_admin_identity(
                 org_id=admin_principal.org_id,
             )
             return admin_principal.org_id, admin_principal.org_id
-        except Exception as e:
+        except ValueError as e:
             logger.debug("admin_token_auth_failed", error=str(e))
 
     raise HTTPException(

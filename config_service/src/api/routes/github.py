@@ -6,7 +6,7 @@ These are public-facing endpoints that GitHub redirects users to.
 """
 
 import os
-from typing import Optional
+from typing import Optional, Union
 from urllib.parse import urlencode
 
 import httpx
@@ -16,6 +16,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from src.api.auth import AdminPrincipal, TeamPrincipal, require_team_or_admin  # pragma: allowlist secret
 from src.db.models import GitHubInstallation
 from src.db.session import get_db
 
@@ -205,15 +206,27 @@ async def github_callback(
     return RedirectResponse(url=redirect_url, status_code=302)
 
 
+def _can_view(
+    principal: Union[TeamPrincipal, AdminPrincipal], installation: GitHubInstallation  # pragma: allowlist secret
+) -> bool:
+    if isinstance(principal, AdminPrincipal):  # pragma: allowlist secret
+        return principal.org_id is None or principal.org_id == installation.org_id
+    return (principal.org_id, principal.team_node_id) == (
+        installation.org_id,
+        installation.team_node_id,
+    )
+
+
 @router.get("/installations/{installation_id}", response_model=GitHubInstallationInfo)
 async def get_installation_info(
     installation_id: int,
     session: Session = Depends(get_db),
+    principal: Union[TeamPrincipal, AdminPrincipal] = Depends(require_team_or_admin),  # pragma: allowlist secret
 ):
     """
-    Get information about a GitHub installation.
+    Get a GitHub installation owned by the caller.
 
-    Used by the setup UI to display installation details.
+    Installations not linked to an org yet are visible to the shared operator token only.
     """
     installation = (
         session.query(GitHubInstallation)
@@ -221,7 +234,7 @@ async def get_installation_info(
         .first()
     )
 
-    if not installation:
+    if not installation or not _can_view(principal, installation):
         raise HTTPException(status_code=404, detail="Installation not found")
 
     return GitHubInstallationInfo(

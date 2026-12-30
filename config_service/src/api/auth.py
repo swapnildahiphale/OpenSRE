@@ -3,11 +3,16 @@ from __future__ import annotations
 import os
 import secrets
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 
 from src.core.metrics import ADMIN_ACTIONS_TOTAL, AUTH_FAILURES_TOTAL
+from src.core.secret_policy import (
+    describe_unusable_secret,
+    is_placeholder_secret,
+    usable_secret,
+)
 
 
 def _split_bearer(authorization: str) -> str:
@@ -48,8 +53,7 @@ def authenticate_team_request(
     # - OpenSRE-issued team impersonation JWT (HS256)
     if dots == 2:
         # Prefer impersonation if configured; it is explicitly issued by config_service.
-        secret = (os.getenv("IMPERSONATION_JWT_SECRET") or "").strip()
-        if secret:
+        if usable_secret("IMPERSONATION_JWT_SECRET"):
             try:
                 from src.core.impersonation import verify_team_impersonation_token
 
@@ -154,8 +158,13 @@ def authenticate_admin_request(
     if (
         configured
         and mode in ("token", "both")
-        and secrets.compare_digest(raw, configured)
+        and secrets.compare_digest(raw.encode(), configured.encode())
     ):
+        if is_placeholder_secret(configured):
+            ADMIN_ACTIONS_TOTAL.labels("auth", "denied").inc()  # pragma: allowlist secret
+            raise HTTPException(
+                status_code=503, detail=describe_unusable_secret("ADMIN_TOKEN")  # pragma: allowlist secret
+            )
         return AdminPrincipal(
             auth_kind="admin_token",
             subject="super_admin",
@@ -166,7 +175,7 @@ def authenticate_admin_request(
 
     # 2) Org admin token from RDS (per-org admins)
     if mode in ("token", "both") and _count_dots(raw) == 1:
-        pepper = os.getenv("TOKEN_PEPPER", "")
+        pepper = usable_secret("TOKEN_PEPPER")
         if pepper:
             from src.db.repository import authenticate_org_admin_token
             from src.db.session import get_db
@@ -270,11 +279,11 @@ def require_team_auth(
 
     # Team token format: token_id.secret
     if dots == 1 and mode in ("token", "both"):
-        pepper = os.getenv("TOKEN_PEPPER", "")
+        pepper = usable_secret("TOKEN_PEPPER")
         if not pepper:
             AUTH_FAILURES_TOTAL.labels("token_pepper_missing").inc()
             raise HTTPException(
-                status_code=500, detail="Token authentication not configured"
+                status_code=503, detail=describe_unusable_secret("TOKEN_PEPPER")
             )
 
         db = next(get_db())
@@ -313,3 +322,64 @@ def require_team_auth(
 
     AUTH_FAILURES_TOTAL.labels("team_auth_failed").inc()
     raise HTTPException(status_code=401, detail="Invalid token")
+
+
+def require_team_or_admin(  # pragma: allowlist secret
+    authorization: str = Header(default=""),  # pragma: allowlist secret
+) -> Union[TeamPrincipal, AdminPrincipal]:  # pragma: allowlist secret
+    try:
+        team = require_team_auth(authorization)
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
+        return authenticate_admin_request(authorization, "")  # pragma: allowlist secret
+    if not team.org_id or not team.team_node_id:
+        raise HTTPException(status_code=403, detail="Team scope required")
+    return team
+
+
+@dataclass(frozen=True)  # pragma: allowlist secret
+class WriteScope:
+    """Organization a proposal is written to, taken from verified credentials."""
+
+    org_id: str
+    team_node_id: Optional[str]
+    subject: str
+
+
+def require_proposal_scope(
+    request: Request,
+    authorization: str = Header(default=""),  # pragma: allowlist secret
+    x_internal_service: str = Header(  # pragma: allowlist secret
+        default="", alias="X-Internal-Service"  # pragma: allowlist secret
+    ),
+    x_org_id: str = Header(default="", alias="X-Org-Id"),  # pragma: allowlist secret
+    x_team_node_id: str = Header(default="", alias="X-Team-Node-Id"),  # pragma: allowlist secret
+) -> WriteScope:
+    """Scope for agent-proposed records: a team, operator, or service caller.
+
+    ``X-Org-Id`` only selects the org for callers that are not bound to one
+    (internal services and the shared operator token).
+    """
+    from src.api.internal_auth import require_internal_service
+
+    if x_internal_service:
+        service = require_internal_service(request, x_internal_service)
+        if not x_org_id:
+            raise HTTPException(status_code=400, detail="X-Org-Id header is required")
+        return WriteScope(x_org_id, x_team_node_id or None, service)
+
+    principal = require_team_or_admin(authorization)  # pragma: allowlist secret
+    if isinstance(principal, TeamPrincipal):
+        return WriteScope(
+            principal.org_id,
+            principal.team_node_id,
+            principal.subject or f"team:{principal.team_node_id}",
+        )
+
+    org_id = principal.org_id or x_org_id
+    if not org_id:
+        raise HTTPException(status_code=400, detail="X-Org-Id header is required")
+    if x_org_id and x_org_id != org_id:
+        raise HTTPException(status_code=403, detail="Organization scope mismatch")
+    return WriteScope(org_id, x_team_node_id or None, principal.subject)

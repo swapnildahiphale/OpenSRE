@@ -1,6 +1,11 @@
 import hashlib
-import os
 import secrets
+
+from src.core.secret_policy import describe_unusable_secret, usable_secret
+
+
+class ServiceMisconfiguredError(RuntimeError):
+    """A required secret is missing or publicly known; surfaced as HTTP 503."""
 
 
 def generate_token(token_bytes: int = 32) -> str:
@@ -20,7 +25,7 @@ def hash_token(token: str, *, pepper: str) -> str:
 
 
 def get_token_pepper() -> str:
-    pepper = os.getenv("TOKEN_PEPPER")
+    pepper = usable_secret("TOKEN_PEPPER")
     if not pepper:
-        raise RuntimeError("TOKEN_PEPPER is not set")
+        raise ServiceMisconfiguredError(describe_unusable_secret("TOKEN_PEPPER"))
     return pepper

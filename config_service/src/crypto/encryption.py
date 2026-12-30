@@ -150,6 +150,9 @@ class EncryptionService:
 
         Returns:
             New dictionary with decrypted values
+
+        Raises:
+            EncryptionError: a value cannot be decrypted (wrong ENCRYPTION_KEY)
         """
         if not isinstance(data, dict):
             return data
@@ -158,11 +161,7 @@ class EncryptionService:
 
         for key, value in data.items():
             if isinstance(value, str) and value.startswith("fernet:"):
-                try:
-                    decrypted[key] = self.decrypt(value)
-                except EncryptionError:
-                    # If decryption fails, keep the original value
-                    decrypted[key] = value
+                decrypted[key] = self.decrypt(value)
             elif isinstance(value, dict):
                 decrypted[key] = self.decrypt_dict(value)
             else:

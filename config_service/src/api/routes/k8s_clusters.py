@@ -4,7 +4,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from ...db.repository import (
     update_k8s_cluster_status,
 )
 from ...db.session import get_db
+from ..internal_auth import require_internal_service
 from ..auth import (
     AdminPrincipal,
     TeamPrincipal,
@@ -60,34 +61,12 @@ def check_org_access(principal: AdminPrincipal, org_id: str) -> None:
         )
 
 
-def resolve_team_principal(
-    authorization: str = Header(default=""),
-    x_org_id: Optional[str] = Header(default=None),
-    x_team_node_id: Optional[str] = Header(default=None),
+def require_team_write(
+    team: TeamPrincipal = Depends(require_team_auth),
 ) -> TeamPrincipal:
-    """Resolve team from Bearer token or X-Org-Id/X-Team-Node-Id headers.
-
-    Supports two auth methods (matching config_v2 pattern):
-    1. Bearer token: team token or OIDC JWT
-    2. Headers: X-Org-Id + X-Team-Node-Id (used by sre-agent sandbox)
-    """
-    if authorization and authorization.strip():
-        try:
-            return require_team_auth(authorization)
-        except HTTPException:
-            pass
-
-    if x_org_id and x_team_node_id:
-        return TeamPrincipal(
-            auth_kind="header",
-            org_id=x_org_id,
-            team_node_id=x_team_node_id,
-        )
-
-    raise HTTPException(
-        status_code=401,
-        detail="Authentication required: provide Bearer token or X-Org-Id/X-Team-Node-Id headers",
-    )
+    if team.auth_kind == "impersonation":
+        raise HTTPException(status_code=403, detail="Token is read-only (team:read)")
+    return team
 
 
 router = APIRouter(prefix="/api/v1/team/k8s-clusters", tags=["k8s-clusters"])
@@ -182,7 +161,7 @@ class K8sClusterStatusUpdate(BaseModel):
 async def create_k8s_cluster(
     body: CreateK8sClusterRequest,
     db: Session = Depends(get_db),
-    team: TeamPrincipal = Depends(resolve_team_principal),
+    team: TeamPrincipal = Depends(require_team_write),
 ):
     """
     Register a new K8s cluster and generate an API key.
@@ -249,7 +228,7 @@ async def create_k8s_cluster(
 async def list_clusters(
     include_revoked: bool = False,
     db: Session = Depends(get_db),
-    team: TeamPrincipal = Depends(resolve_team_principal),
+    team: TeamPrincipal = Depends(require_team_auth),
 ):
     """
     List all K8s clusters for the org.
@@ -287,7 +266,7 @@ async def list_clusters(
 async def get_cluster_detail(
     cluster_id: str,
     db: Session = Depends(get_db),
-    team: TeamPrincipal = Depends(resolve_team_principal),
+    team: TeamPrincipal = Depends(require_team_auth),
 ):
     """
     Get detailed information about a specific K8s cluster.
@@ -329,7 +308,7 @@ async def get_cluster_detail(
 async def delete_cluster(
     cluster_id: str,
     db: Session = Depends(get_db),
-    team: TeamPrincipal = Depends(resolve_team_principal),
+    team: TeamPrincipal = Depends(require_team_write),
 ):
     """
     Revoke a K8s cluster's access.
@@ -373,7 +352,11 @@ async def delete_cluster(
 # Internal API (for gateway service)
 # =============================================================================
 
-internal_router = APIRouter(prefix="/api/v1/internal/k8s-clusters", tags=["internal"])
+internal_router = APIRouter(
+    prefix="/api/v1/internal/k8s-clusters",
+    tags=["internal"],
+    dependencies=[Depends(require_internal_service)],
+)
 
 
 @internal_router.put("/{cluster_id}/status")
@@ -381,7 +364,6 @@ async def update_cluster_status_internal(
     cluster_id: str,
     body: K8sClusterStatusUpdate,
     db: Session = Depends(get_db),
-    # TODO: Add internal service authentication
 ):
     """
     Update cluster connection status.
@@ -428,7 +410,6 @@ async def update_cluster_status_internal(
 async def get_cluster_by_token_internal(
     token_id: str,
     db: Session = Depends(get_db),
-    # TODO: Add internal service authentication
 ):
     """
     Get cluster by token ID.
