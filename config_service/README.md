@@ -10,6 +10,14 @@ Hierarchical configuration management for OpenSRE agents and teams.
   - **Team API + UI** (view effective config, edit team overrides)
   - **Admin API + UI** (manage org tree, patch node configs, audit, rollback, tokens)
 
+## Service-to-service auth (`/api/v1/internal/*`)
+
+Internal routes require a shared secret configured as **`INTERNAL_SERVICE_SECRET`** on the config-service process. Callers send it in the **`X-Internal-Service`** header (the secret value, not a service name). Verification is constant-time and fail-closed: if the secret is unset, routes return **503** and startup logs an error.
+
+Decrypted integration credentials (`GET /api/v1/internal/credentials/{org_id}/{integration_id}`) also require **`X-Org-Id`** to match `{org_id}` in the path.
+
+Generate secrets with `openssl rand -hex 32`. Docker Compose and Helm wire the same variables — see repo root `.env.example` and `charts/opensre/README.md`.
+
 ## Key behaviors
 
 - **Merge semantics**: dicts merge recursively, lists replace entirely, scalars replace.

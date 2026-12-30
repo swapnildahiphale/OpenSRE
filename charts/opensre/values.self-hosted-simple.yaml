@@ -23,6 +23,15 @@ ingress:
 
 externalSecrets:
   enabled: false
+  # Service-auth keys live in the Kubernetes env secrets below (not ESO).
+  contract:
+    jwtSecret:
+      enabled: false
+
+# Self-hosted env secrets (kubectl create secret generic ...):
+# - opensre-config-service-env: must include INTERNAL_SERVICE_SECRET (same cluster-wide value).
+# - opensre-sre-agent-env: INTERNAL_SERVICE_SECRET + INVESTIGATE_AUTH_TOKEN (generate: openssl rand -hex 32).
+# - opensre-teams-bot-env: INVESTIGATE_AUTH_TOKEN when teamsBot is enabled.
 
 postgresql:
   enabled: true

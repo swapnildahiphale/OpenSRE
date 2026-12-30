@@ -21,6 +21,16 @@ This chart expects these Kubernetes Secrets (typically created by ESO):
 - **Agent**
   - Secret: `opensre-openai`
   - Key: `api_key`
+- **Service-to-service auth** (required)
+  - Secret: `opensre-jwt-secret` (synced via `externalSecrets.contract.jwtSecret`)
+  - Keys:
+    - `INTERNAL_SERVICE_SECRET` — sent as `X-Internal-Service` on `config-service` `/api/v1/internal/*`
+    - `INVESTIGATE_AUTH_TOKEN` — bearer token for `sre-agent` `/investigate` (shared with orchestrator, slack-bot, teams-bot)
+    - `JWT_SECRET` — sandbox credential injection (unchanged)
+
+Self-hosted (`externalSecrets.enabled: false`): put `INTERNAL_SERVICE_SECRET` in `opensre-config-service-env` and both `INTERNAL_SERVICE_SECRET` + `INVESTIGATE_AUTH_TOKEN` in `opensre-sre-agent-env` (see `docs/SELF_HOSTED_SIMPLE_INSTALL.md`). The agent-runs cleanup CronJob reads `INTERNAL_SERVICE_SECRET` from `opensre-config-service-env` in that profile.
+
+Generate values with `openssl rand -hex 32`. Credential reads on internal routes also require `X-Org-Id` to match the path org.
 
 Optional (single-tenant/dev):
 - **Agent team token**

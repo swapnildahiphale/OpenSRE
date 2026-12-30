@@ -62,6 +62,11 @@ _investigation_semaphore = asyncio.Semaphore(MAX_CONCURRENT_INVESTIGATIONS)
 # Service-to-service auth for /investigate and /interrupt (fail-closed).
 INVESTIGATE_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
 
+if not INVESTIGATE_AUTH_TOKEN:
+    logger.error(
+        "INVESTIGATE_AUTH_TOKEN is not set; /investigate and /interrupt fail closed with HTTP 503"
+    )
+
 
 def require_service_auth(request: Request) -> None:
     """Verify service-to-service auth token on /investigate and /interrupt."""

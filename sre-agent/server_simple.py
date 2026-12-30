@@ -577,6 +577,16 @@ app = FastAPI(
 
 @app.on_event("startup")
 async def _bootstrap_memory_schema():
+    import os
+
+    if not os.getenv("INTERNAL_SERVICE_SECRET", "").strip():
+        logger.error(
+            "INTERNAL_SERVICE_SECRET is not set; config-service internal API calls will fail"
+        )
+    if not os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip():
+        logger.error(
+            "INVESTIGATE_AUTH_TOKEN is not set; protected service routes fail closed with HTTP 503"
+        )
     try:
         _il.ensure_memory_schema()
     except Exception as e:

@@ -61,13 +61,7 @@ spec:
                   value: {{ .Values.global.configService.url | quote }}
                 - name: MAX_AGE_SECONDS
                   value: {{ .Values.services.agent.cleanup.maxAgeSeconds | quote }}
-                {{- if .Values.externalSecrets.contract.jwtSecret.enabled }}
-                - name: INTERNAL_SERVICE_SECRET  # pragma: allowlist secret
-                  valueFrom:
-                    secretKeyRef:
-                      name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
-                      key: {{ .Values.externalSecrets.contract.jwtSecret.internalServiceSecretKey | default "INTERNAL_SERVICE_SECRET" }}  # pragma: allowlist secret
-                {{- end }}
+{{- include "opensre.internalServiceSecretEnv" . | nindent 16 }}
               resources:
                 requests:
                   cpu: "10m"

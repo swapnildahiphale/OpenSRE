@@ -27,6 +27,13 @@ services:
 #   enabled: false
 # Then set DATABASE_URL in opensre-config-service-env secret before install.
 
+# Service-to-service auth (required after internal-auth hardening):
+# Self-hosted (externalSecrets.enabled: false): add to opensre-config-service-env and
+# opensre-sre-agent-env — INTERNAL_SERVICE_SECRET and INVESTIGATE_AUTH_TOKEN
+# (openssl rand -hex 32; use the same INTERNAL_SERVICE_SECRET on every caller).
+# EKS + ESO: map remote refs under externalSecrets.contract.jwtSecret in values.yaml
+# (opensre-jwt-secret keys INTERNAL_SERVICE_SECRET, INVESTIGATE_AUTH_TOKEN, JWT_SECRET).
+
 # Neo4j nightly dump (Community): short outage at 02:00 IST.
 # neo4j:
 #   backup:

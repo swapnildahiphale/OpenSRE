@@ -42,6 +42,14 @@ def create_app() -> FastAPI:
     @app.on_event("startup")
     async def startup_event():
         """Seed configuration from YAML in local development mode."""
+        from src.api.internal_auth import configured_internal_service_secret
+
+        startup_logger = app_logger().bind(component="startup")
+        if not configured_internal_service_secret():
+            startup_logger.error(
+                "INTERNAL_SERVICE_SECRET is not set; /api/v1/internal/* routes will fail closed with HTTP 503"
+            )
+
         if is_local_mode():
             logger = app_logger().bind(component="startup")
             logger.info("Running in local mode, seeding config from YAML...")
