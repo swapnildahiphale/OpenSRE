@@ -356,8 +356,13 @@ def set_fault_flag(scenario_name: str, enabled: bool) -> bool:
 
 
 def get_auth_token() -> str:
-    """Get a team token from config-service for agent API auth."""
+    """Agent auth: INVESTIGATE_AUTH_TOKEN or a minted config-service team token."""
+    import os
     import requests
+
+    service = (os.getenv("INVESTIGATE_AUTH_TOKEN") or "").strip()
+    if service:
+        return service
 
     try:
         resp = requests.post(

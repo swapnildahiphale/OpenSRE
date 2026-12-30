@@ -21,19 +21,26 @@ Self-hosted profile: opensre-config-service-env (same value as config-service po
 
 {{/*
 Emit INVESTIGATE_AUTH_TOKEN for callers of sre-agent /investigate (must match agent).
+ESO: jwt secret. Self-hosted: opensre-sre-agent-env (optional secrets.investigateAuth override).
 */}}
 {{- define "opensre.investigateAuthTokenEnv" -}}
-{{- if .Values.externalSecrets.contract.jwtSecret.enabled }}
+{{- $ia := .Values.secrets.investigateAuth -}}
+{{- $js := .Values.externalSecrets.contract.jwtSecret -}}
+{{- if and .Values.externalSecrets.enabled $js.enabled }}
 - name: INVESTIGATE_AUTH_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | quote }}
-      key: {{ .Values.externalSecrets.contract.jwtSecret.investigateAuthTokenKey | quote }}
+      name: {{ $js.secretName | quote }}
+      key: {{ $js.investigateAuthTokenKey | quote }}
 {{- else if not .Values.externalSecrets.enabled }}
 - name: INVESTIGATE_AUTH_TOKEN
   valueFrom:
     secretKeyRef:
+      {{- if $ia.secretName }}
+      name: {{ $ia.secretName | quote }}
+      {{- else }}
       name: {{ .Values.secrets.sreAgentEnv | quote }}
-      key: INVESTIGATE_AUTH_TOKEN
+      {{- end }}
+      key: {{ $ia.secretKey | quote }}
 {{- end }}
 {{- end }}

@@ -111,7 +111,11 @@ AVAILABLE_FAULTS = {
 
 
 def get_auth_token() -> str:
-    """Get a team token from config-service for agent API auth."""
+    """Agent auth: INVESTIGATE_AUTH_TOKEN or a minted config-service team token."""
+    service = (os.getenv("INVESTIGATE_AUTH_TOKEN") or "").strip()
+    if service:
+        return service
+
     try:
         resp = requests.post(
             f"{CONFIG_URL}/api/v1/admin/orgs/local/teams/default/tokens",

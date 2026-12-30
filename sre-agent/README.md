@@ -92,14 +92,32 @@ no SDK equivalent and are not configurable.
 - When exceeded, investigation returns partial results with status="incomplete"
 - Set per root agent in **Admin → Configuration → Agents** (config-service hierarchical merge; planner default is 50)
 - **Not** an `.env` variable — `sre-agent` reads `max_turns` only from team config
-- Wall-clock timeout: `AGENT_TIMEOUT_SECONDS` in `docker-compose.yml` (default 600)
+- Wall-clock timeout: `AGENT_TIMEOUT_SECONDS` and simple-mode backstop `AGENT_TURN_TIMEOUT_GRACE_SECONDS` (`docker-compose.yml`, Helm `investigationTimeout`)
 
 ## API
+
+### Authentication (simple mode)
+
+`server_simple.py` requires credentials on all routes except `/health` and `/proxy/files/*`.
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `INVESTIGATE_AUTH_TOKEN` | **Yes** | Shared service secret; bots and scripts use `Authorization: Bearer`. If unset, startup logs an error and protected routes return **503**. |
+| Team token | UI / per-team API | Validated via config-service `/api/v1/auth/me`; scopes threads and memory. |
+| `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID` | Service token callers | Tenant fallback when using `INVESTIGATE_AUTH_TOKEN`. |
+
+Optional: `SIMPLE_MODE_INVESTIGATE_RATE_LIMIT`, `SIMPLE_MODE_MEMORY_SEARCH_RATE_LIMIT`, `SIMPLE_MODE_RATE_LIMIT_WINDOW_SECONDS`, `AGENT_TIMEOUT_SECONDS`, `AGENT_TURN_TIMEOUT_GRACE_SECONDS` (Helm `services.agent.simpleModeAuth.investigationTimeout`).
+
+```bash
+python ../config_service/scripts/issue_team_token.py --org-id pilot --team-node-id pilot
+```
 
 ### Simple Investigation
 
 ```bash
+export TOKEN='team-token-or-INVESTIGATE_AUTH_TOKEN'
 curl -X POST http://localhost:8001/investigate \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"prompt": "What files are in this directory?"}' \
   --no-buffer

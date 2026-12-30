@@ -11,6 +11,7 @@ Usage:
 
 Environment variables:
   AGENT_BASE      sre-agent base URL  (default: http://localhost:8000)
+  INVESTIGATE_AUTH_TOKEN  service token (required for protected routes)
   CONFIG_BASE     config-service URL  (default: http://localhost:8080)
 
 NOTE: This test is intentionally placed at sre-agent/ root (not under tests/)
@@ -26,12 +27,22 @@ import httpx
 
 BASE = os.getenv("AGENT_BASE", "http://localhost:8000")
 CONFIG_BASE = os.getenv("CONFIG_BASE", "http://localhost:8080")
+INVESTIGATE_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "")
 # Episodes are stored under the agent's tenant id (OPENSRE_TENANT_ID; "local" in
 # the simple-mode POC), not "default". Query the same org the finalizer writes to.
 ORG_ID = os.getenv("OPENSRE_TENANT_ID", "local")
 INTERNAL_SECRET = os.getenv(  # pragma: allowlist secret
     "INTERNAL_SERVICE_SECRET", "opensre-local-internal-auth-dev-token"
 )
+
+
+def _auth_headers() -> dict:
+    token = (INVESTIGATE_AUTH_TOKEN or "").strip()
+    if not token:
+        import pytest
+
+        pytest.skip("INVESTIGATE_AUTH_TOKEN is not set")
+    return {"Authorization": f"Bearer {token}"}
 
 
 def test_health_simple_mode():
@@ -44,6 +55,12 @@ def test_health_simple_mode():
         f"expected mode=simple, got {body.get('mode')!r}. "
         "Is the stack running server_simple.py?"
     )
+
+
+def test_protected_route_requires_auth():
+    """Non-health routes reject unauthenticated callers."""
+    r = httpx.get(f"{BASE}/memory/stats", timeout=10)
+    assert r.status_code == 401, r.text
 
 
 def test_investigate_streams_events_and_stores_episode():
@@ -63,6 +80,7 @@ def test_investigate_streams_events_and_stores_episode():
             "prompt": "List pods in the default namespace and report status.",
             "thread_id": tid,
         },
+        headers=_auth_headers(),
         timeout=300,
     ) as r:
         assert r.status_code == 200, f"/investigate returned {r.status_code}"

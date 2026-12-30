@@ -1,33 +1,31 @@
 """Shared fixtures and path setup for sre-agent tests."""
 
+from __future__ import annotations
+
 import json
 import os
 import sys
 
 import pytest
 
+import simple_mode_auth as sma
+
 # Never export telemetry from the test suite.
-#
-# agent.py calls load_dotenv() and initializes the observability backend at
-# import time, so with Langfuse credentials in the repo .env every test that
-# drives a session would ship spans to the real project — junk traces with
-# session ids like "t-debounce", plus network calls that make tests slow and
-# flaky. load_dotenv() does not override variables that are already set, and
-# conftest is imported before any test module, so setting this here wins.
 os.environ["OBSERVABILITY_BACKEND"] = "none"
 os.environ.setdefault("INTERNAL_SERVICE_SECRET", "unit-test-internal-secret")  # pragma: allowlist secret
 os.environ.setdefault("INVESTIGATE_AUTH_TOKEN", "unit-test-investigate-token")  # pragma: allowlist secret
 
-# Add sre-agent root to sys.path so local modules (config, agent, events, ...) are importable
 SRE_AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if SRE_AGENT_ROOT not in sys.path:
     sys.path.insert(0, SRE_AGENT_ROOT)
 
-# Path to config_service templates (relative to this file's location)
 _REPO_ROOT = os.path.dirname(SRE_AGENT_ROOT)
 _TEMPLATE_PATH = os.path.join(
     _REPO_ROOT, "config_service", "templates", "01_slack_incident_triage.json"
 )
+
+TEST_INVESTIGATE_TOKEN = "test-investigate-token"
+_PYTEST_AUTOUSE = 1
 
 
 @pytest.fixture
@@ -45,3 +43,60 @@ def sample_team_config():
         team_context=[],
         raw_config=raw,
     )
+
+
+@pytest.fixture(autouse=_PYTEST_AUTOUSE)
+def simple_mode_investigate_token(monkeypatch):
+    monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", TEST_INVESTIGATE_TOKEN)
+
+
+@pytest.fixture
+def service_auth_headers():
+    return {"Authorization": f"Bearer {TEST_INVESTIGATE_TOKEN}"}
+
+
+@pytest.fixture(autouse=_PYTEST_AUTOUSE)
+def reset_simple_mode_rate_limiters():
+    import server_simple
+
+    server_simple._investigate_rate_limiter = sma.build_investigate_rate_limiter()
+    server_simple._memory_search_rate_limiter = sma.build_memory_search_rate_limiter()
+
+
+@pytest.fixture(autouse=_PYTEST_AUTOUSE)
+def reset_simple_mode_thread_maps():
+    import server_simple
+
+    server_simple._team_identity_by_thread.clear()
+    server_simple._team_token_by_thread.clear()
+    yield
+    server_simple._team_identity_by_thread.clear()
+    server_simple._team_token_by_thread.clear()
+
+
+@pytest.fixture(autouse=_PYTEST_AUTOUSE)
+def mock_team_token_auth_me(monkeypatch):
+    """Let team-token tests pass middleware without a live config-service."""
+
+    def fake_auth_me(token: str, config_service_url: str):
+        mapping = {
+            "team-token-abc": {"org_id": "pilot", "team_node_id": "SRE"},
+            "sso-token": {
+                "org_id": "pilot",
+                "team_node_id": "SRE",
+                "name": "Jane Doe",
+                "email": "jane@example.com",
+            },
+            "service-token": {
+                "org_id": "pilot",
+                "team_node_id": "SRE",
+                "name": "Service Token User",
+                "email": "bot@example.com",
+            },
+            "minted-token": {"org_id": "pilot", "team_node_id": "SRE"},
+        }
+        if token in mapping:
+            return mapping[token], 200
+        return None, 401
+
+    monkeypatch.setattr(sma, "_auth_me", fake_auth_me)

@@ -153,6 +153,11 @@ spec:
             # =================================================================
             - name: HEALTH_SERVER_PORT
               value: {{ .Values.services.agent.healthServer.port | default 8081 | quote }}
+            # Simple-mode: service + team auth env (harmless for server.py / sandbox mode).
+{{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
+{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
+            {{- include "opensre.simpleModeRateLimitEnv" . | nindent 12 }}
+            {{- include "opensre.agentInvestigationTimeoutEnv" . | nindent 12 }}
             - name: WEB_UI_PUBLIC_BASE_URL
               {{- $oidcBase := default "" .Values.services.webUi.oidc.publicBaseUrl }}
               {{- if $oidcBase }}
@@ -162,17 +167,12 @@ spec:
               {{- else }}
               value: ""
               {{- end }}
-            {{- if .Values.externalSecrets.enabled }}
-            # Config-service internal API + /investigate (ESO jwt secret)
-{{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
-{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
-            {{- if .Values.services.agent.sandbox.enabled }}
+            {{- if and .Values.externalSecrets.enabled .Values.services.agent.sandbox.enabled }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | quote }}
                   key: {{ .Values.externalSecrets.contract.jwtSecret.secretKey | quote }}
-            {{- end }}
             {{- end }}
             # =================================================================
             # Sandbox Mode Configuration
@@ -199,7 +199,6 @@ spec:
             # Router namespace (for sandbox-router service)
             - name: ROUTER_NAMESPACE
               value: {{ .Values.namespace | quote }}
-
             {{- end }}
             # =================================================================
             # Warm Pool Configuration

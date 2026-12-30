@@ -186,6 +186,10 @@ secrets:
   sreAgentEnv: opensre-sre-agent-env
   webUiEnv: opensre-web-ui-env
   teamsBotEnv: opensre-teams-bot-env
+  # INVESTIGATE_AUTH_TOKEN location when externalSecrets.enabled=false
+  investigateAuth:
+    secretName: ""
+    secretKey: INVESTIGATE_AUTH_TOKEN
 
 # Embedded PostgreSQL (Bitnami subchart). Disabled by default; enable in self-hosted profile.
 postgresql:
@@ -317,6 +321,15 @@ services:
       create: true
       name: opensre-agent
       annotations: {}
+    simpleModeAuth:
+      rateLimits:
+        investigatePerMinute: 30
+        memorySearchPerMinute: 60
+        windowSeconds: 60
+      # Wall-clock caps for server_simple.py (also read by agent.py receive_messages).
+      investigationTimeout:
+        agentTimeoutSeconds: 600
+        turnTimeoutGraceSeconds: 30
     # Read-only in-cluster Kubernetes API access for simple-mode agent (server_simple.py).
     # Self-hosted-simple profile sets create: true; default chart keeps this off.
     k8sRbac:

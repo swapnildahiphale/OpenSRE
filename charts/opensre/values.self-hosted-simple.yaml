@@ -96,6 +96,8 @@ services:
     enabled: true
     replicas: 1
     command: ["python", "/app/server_simple.py"]
+    # INVESTIGATE_AUTH_TOKEN must be in opensre-sre-agent-env (docs/SELF_HOSTED_SIMPLE_INSTALL.md).
+    # Turn timeouts: services.agent.simpleModeAuth.investigationTimeout ([REDACTED] 600 + 30s grace).
     sandbox:
       enabled: false
     livenessProbe:

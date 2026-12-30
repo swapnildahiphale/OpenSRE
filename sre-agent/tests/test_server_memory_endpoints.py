@@ -13,8 +13,13 @@ def test_memory_stats_endpoint_shape():
     import server_simple
     from fastapi.testclient import TestClient
 
+    from tests.conftest import TEST_INVESTIGATE_TOKEN
+
     client = TestClient(server_simple.app)
-    r = client.get("/memory/stats")
+    r = client.get(
+        "/memory/stats",
+        headers={"Authorization": f"Bearer {TEST_INVESTIGATE_TOKEN}"},
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["success"] is True
@@ -28,8 +33,13 @@ def test_memory_overview_endpoint_shape():
     import server_simple
     from fastapi.testclient import TestClient
 
+    from tests.conftest import TEST_INVESTIGATE_TOKEN
+
     client = TestClient(server_simple.app)
-    r = client.get("/memory/overview")
+    r = client.get(
+        "/memory/overview",
+        headers={"Authorization": f"Bearer {TEST_INVESTIGATE_TOKEN}"},
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["success"] is True
@@ -123,8 +133,13 @@ def test_reextract_calls_finalize_with_run_data(monkeypatch):
     monkeypatch.setattr(server_simple._il, "finalize_investigation", fake_finalize)
     monkeypatch.setattr(server_simple.httpx, "get", fake_get)
 
+    from tests.conftest import TEST_INVESTIGATE_TOKEN
+
     client = TestClient(server_simple.app)
-    resp = client.post("/memory/episodes/e1/reextract")
+    resp = client.post(
+        "/memory/episodes/e1/reextract",
+        headers={"Authorization": f"Bearer {TEST_INVESTIGATE_TOKEN}"},
+    )
 
     assert resp.status_code == 200
     body = resp.json()
@@ -154,8 +169,13 @@ def test_reextract_episode_not_found(monkeypatch):
     )
     monkeypatch.setattr(server_simple, "EpisodeStore", FakeStore)
 
+    from tests.conftest import TEST_INVESTIGATE_TOKEN
+
     client = TestClient(server_simple.app)
-    resp = client.post("/memory/episodes/missing/reextract")
+    resp = client.post(
+        "/memory/episodes/missing/reextract",
+        headers={"Authorization": f"Bearer {TEST_INVESTIGATE_TOKEN}"},
+    )
 
     assert resp.status_code == 404
     assert "episode not found" in resp.json()["detail"]
@@ -185,8 +205,13 @@ def test_reextract_no_agent_run_id(monkeypatch):
     )
     monkeypatch.setattr(server_simple, "EpisodeStore", FakeStore)
 
+    from tests.conftest import TEST_INVESTIGATE_TOKEN
+
     client = TestClient(server_simple.app)
-    resp = client.post("/memory/episodes/e1/reextract")
+    resp = client.post(
+        "/memory/episodes/e1/reextract",
+        headers={"Authorization": f"Bearer {TEST_INVESTIGATE_TOKEN}"},
+    )
 
     assert resp.status_code == 409
     assert "no agent run" in resp.json()["detail"]
