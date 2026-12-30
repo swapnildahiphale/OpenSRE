@@ -14,7 +14,7 @@ class _StubSession:
     _was_interrupted = False
 
     async def execute(self, prompt, images=None):
-        await asyncio.sleep(30)
+        await asyncio.sleep(10)
         yield MagicMock(
             type="result",
             data={"text": "never", "success": True},  # pragma: allowlist secret

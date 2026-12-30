@@ -977,6 +977,49 @@ async def agent_background_task(
             persisted_tool_call_count = 0
 
             event_count = 0
+            agent_turn_limit = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
+            turn_grace = int(os.getenv("AGENT_TURN_TIMEOUT_GRACE_SECONDS", "30"))
+            turn_timeout = agent_turn_limit + turn_grace
+            turn_timed_out = False
+            turn_finished = asyncio.Event()
+
+            async def _turn_backstop() -> None:
+                nonlocal turn_timed_out
+                await asyncio.sleep(turn_timeout)
+                if turn_finished.is_set():
+                    return
+                if _run_id_by_thread.get(thread_id) != _rid or not _rid:
+                    return
+                from agent import format_investigation_timeout_message
+
+                turn_timed_out = True
+                timeout_message = format_investigation_timeout_message(
+                    max(1, agent_turn_limit)
+                )
+                logger.error(
+                    "[BG] Investigation turn timed out for thread %s after %ss",
+                    thread_id,
+                    turn_timeout,
+                )
+                await response_queue.put(
+                    {"event": "error", "data": {"message": timeout_message}}
+                )
+                run_duration = time.time() - run_start
+                finalize_investigation(
+                    thread_id=thread_id,
+                    prompt=prompt,
+                    result_text=run_result_text,
+                    success=False,
+                    tool_calls=run_tool_calls,
+                    duration_seconds=run_duration,
+                    sdk_session_id=session.session_id,
+                    tool_calls_count=persisted_tool_call_count,
+                    run_status="timeout",
+                    error_message=timeout_message,
+                )
+                turn_finished.set()
+
+            backstop_task = asyncio.create_task(_turn_backstop())
             async for event in session.execute(prompt, images=images):
                 event_count += 1
                 event_type = event.type
@@ -1072,24 +1115,49 @@ async def agent_background_task(
             if _rid and thought_buffer:
                 _flush_thoughts(_rid, thought_buffer)
 
-            run_duration = time.time() - run_start
-            finalize_investigation(
-                thread_id=thread_id,
-                prompt=prompt,
-                result_text=run_result_text,
-                success=run_success,
-                tool_calls=run_tool_calls,
-                duration_seconds=run_duration,
-                sdk_session_id=session.session_id,
-                tool_calls_count=persisted_tool_call_count,
-                run_status=run_status,
-                error_message=run_error_message,
-            )
+            turn_finished.set()
+            backstop_task.cancel()
+            try:
+                await backstop_task
+            except asyncio.CancelledError:
+                pass
+
+            if not turn_timed_out:
+                run_duration = time.time() - run_start
+                finalize_investigation(
+                    thread_id=thread_id,
+                    prompt=prompt,
+                    result_text=run_result_text,
+                    success=run_success,
+                    tool_calls=run_tool_calls,
+                    duration_seconds=run_duration,
+                    sdk_session_id=session.session_id,
+                    tool_calls_count=persisted_tool_call_count,
+                    run_status=run_status,
+                    error_message=run_error_message,
+                )
             await response_queue.put(None)
             logger.info(
                 f"[BG] Completed message processing. Total events: {event_count}"
             )
 
+    except asyncio.CancelledError:
+        logger.warning("[BG] Cancelled for thread %s", thread_id)
+        _complete_agent_run(
+            thread_id=thread_id,
+            success=False,
+            result_text="Investigation cancelled",
+            tool_calls=[],
+            duration_seconds=0.0,
+            sdk_session_id=getattr(session, "session_id", None),
+            run_status="failed",
+            error_message="Investigation cancelled",
+        )
+        try:
+            await response_queue.put({"error": "Investigation cancelled"})
+        except Exception:
+            pass
+        raise
     except Exception as e:
         logger.error(
             f"[BG] Background task failed for thread {thread_id}: {e}", exc_info=True
