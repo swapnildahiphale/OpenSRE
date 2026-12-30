@@ -51,6 +51,9 @@ def _run_probe(prompt: str) -> dict:
 
 @pytest.mark.e2e
 @pytest.mark.skipif(not _server_up(), reason="sre-agent not running on :8001")
+@pytest.mark.skipif(
+    not os.getenv("AGENT_TOKEN"), reason="set AGENT_TOKEN to run real investigations"
+)
 class TestSkillGatingE2E:
     def test_vague_jenkins_no_early_memory_or_kg(self):
         """Vague ticket: memory-search and KG should not run in first N tools."""
