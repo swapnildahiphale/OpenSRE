@@ -100,9 +100,9 @@ Wall-clock cap: `AGENT_TIMEOUT_SECONDS` (default 600s), independent of SDK `max_
 | | Default (`make dev` / self-host) | Sandbox mode |
 |---|----------------------------------|--------------|
 | **Server** | `server_simple.py` | `server.py` |
-| **Agent process** | Same process as the API | Per-thread K8s sandbox pods |
-| **Isolation** | Trusted local / single-tenant use | Filesystem and network isolation |
-| **Skills** | Copied to per-thread workspace under `/tmp/sessions/{thread_id}` | Baked into sandbox image at `/app/.claude` |
+| **Agent process** | One CLI process per thread, same container and OS user as the API | Per-thread K8s sandbox pods |
+| **Isolation** | One team per deployment (see `SECURITY.md`) | Filesystem and network isolation |
+| **Skills** | Copied to per-thread workspace under `/tmp/sessions/{team hash}/{thread_id}` | Baked into sandbox image at `/app/.claude` |
 
 Default mode is the supported path for local development and typical self-hosting. Sandbox mode is a separate production-oriented stack and is not required to run OpenSRE.
 
