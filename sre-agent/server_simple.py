@@ -894,9 +894,10 @@ async def agent_background_task(
             thread_token = await asyncio.to_thread(
                 mint_team_token, *_thread_tenancy(thread_id)
             )
-            register_session_secret(thread_token)
         except Exception as e:
             logger.error("[BG] No team token for thread %s: %s", thread_id, e)
+    if thread_token:
+        register_session_secret(thread_token)
 
     # Optionally load team config from config-service
     team_config = None

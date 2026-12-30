@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from types import SimpleNamespace
 
 import pytest
 import server_simple
@@ -50,6 +51,55 @@ def test_each_session_gets_its_own_team_token(monkeypatch):
         server_simple._team_token_by_thread.clear()
     assert started == {"a": "token-a", "b": "token-b"}
     assert sorted(loaded) == ["token-a", "token-b"]
+
+
+def test_callers_own_team_token_never_leaves_the_server(monkeypatch):
+    token = "acme-team.caller-secret-0123456789"  # pragma: allowlist secret
+    thread, saved = "own-token", []
+
+    class Session:
+        client = None
+        session_id = None
+
+        async def execute(self, prompt, images=None):
+            tool = {"name": "Bash", "tool_use_id": "u1"}
+            command = {"command": f"curl -H 'Authorization: Bearer {token}'"}
+            yield SimpleNamespace(type="thought", data={"text": f"I see {token}"})
+            yield SimpleNamespace(type="tool_start", data={**tool, "input": command})
+            yield SimpleNamespace(
+                type="tool_end", data={**tool, "success": True, "output": f"TEAM={token}"}  # pragma: allowlist secret
+            )
+            yield SimpleNamespace(type="result", data={"text": token, "success": True})  # pragma: allowlist secret
+
+    async def start(*_, **__):
+        return Session()
+
+    monkeypatch.delenv("CONFIG_SERVICE_URL", raising=False)
+    monkeypatch.setattr(server_simple, "_start_interactive_session", start)
+    monkeypatch.setattr(server_simple, "_create_agent_run", lambda **_: "run-1")
+    for name in ("_persist_tool_call", "_flush_thoughts", "finalize_investigation"):
+        monkeypatch.setattr(
+            server_simple, name, lambda *a, _name=name, **k: saved.append((_name, repr((a, k))))
+        )
+
+    async def run():
+        events = server_simple._response_queues[thread] = asyncio.Queue()
+        messages = server_simple._message_queues[thread] = asyncio.Queue()
+        server_simple._team_token_by_thread[thread] = token
+        messages.put_nowait({"prompt": "go"})
+        messages.put_nowait(None)
+        await server_simple.agent_background_task(thread)
+        return [events.get_nowait() for _ in range(events.qsize())]
+
+    events = asyncio.run(run())
+    assert {"thought", "tool_start", "tool_end", "result"} <= {
+        e["event"] for e in events if e
+    }
+    assert {name for name, _ in saved} == {
+        "_persist_tool_call", "_flush_thoughts", "finalize_investigation"
+    }
+    assert "<redacted>" in repr(events)
+    assert token not in repr(events) + repr(saved)
 
 
 def test_session_env_reaches_the_cli_options():
