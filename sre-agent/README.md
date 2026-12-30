@@ -178,6 +178,13 @@ Key files:
 - `memory/models.py` — episode data models
 - `memory_service.py` — HTTP client for config-service memory API
 
+## Service-to-service authentication
+
+- **`INTERNAL_SERVICE_SECRET`** — required for config-service `/api/v1/internal/*` calls from `server_simple.py` (sent as `X-Internal-Service`). Unset secrets log an error at startup and calls raise at runtime.
+- **`INVESTIGATE_AUTH_TOKEN`** — required for `/investigate` and related routes on `server.py` / `server_simple.py`. Callers (teams-bot, orchestrator, slack-bot) must send `Authorization: Bearer <token>`. Unset token → **503** on those routes.
+
+Generate with `openssl rand -hex 32`. See repo root `.env.example` and Helm `charts/opensre/README.md`.
+
 ## Agent Run Recording
 
 Every investigation is recorded with full tool call traces:

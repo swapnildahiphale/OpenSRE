@@ -26,19 +26,26 @@ helm dependency update charts/opensre
 kubectl create namespace opensre
 
 # Create secrets — see "Required secrets" table below for keys.
+# Generate once: openssl rand -hex 32
+INTERNAL_SECRET="$(openssl rand -hex 32)"
+INVESTIGATE_TOKEN="$(openssl rand -hex 32)"
+ENCRYPTION_KEY="$(python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+
 kubectl create secret generic opensre-config-service-env -n opensre \
   --from-literal=DATABASE_URL='postgresql://opensre:YOUR_PASSWORD@opensre-postgresql:5432/opensre' \
   --from-literal=ADMIN_TOKEN='change-me' \
   --from-literal=TOKEN_PEPPER='change-me' \
   --from-literal=IMPERSONATION_JWT_SECRET='change-me' \
+  --from-literal=ENCRYPTION_KEY="${ENCRYPTION_KEY}" \
+  --from-literal=INTERNAL_SERVICE_SECRET="${INTERNAL_SECRET}" \
   --from-literal=ADMIN_AUTH_MODE=token \
   --from-literal=TEAM_AUTH_MODE=token
 kubectl create secret generic opensre-sre-agent-env -n opensre \
   --from-literal=ANTHROPIC_API_KEY='sk-ant-...' \
   --from-literal=CONFIG_SERVICE_URL='http://opensre-config-service:8080' \
-  --from-literal=NEO4J_URI='bolt://opensre-neo4j:7687' \
-  --from-literal=NEO4J_USER='neo4j' \
-  --from-literal=NEO4J_PASSWORD='change-me'
+  --from-literal=INTERNAL_SERVICE_SECRET="${INTERNAL_SECRET}" \
+  --from-literal=INVESTIGATE_AUTH_TOKEN="${INVESTIGATE_TOKEN}" \
+  # ... plus graph database connection literals from values.self-hosted-simple.yaml / site overlay
 # opensre-web-ui-env is optional; the chart sets in-cluster service URLs by default.
 
 helm upgrade --install opensre charts/opensre \
@@ -50,8 +57,8 @@ helm upgrade --install opensre charts/opensre \
 
 | Secret | Keys (representative) |
 |--------|------------------------|
-| `opensre-config-service-env` | `DATABASE_URL`, `ADMIN_TOKEN`, `TOKEN_PEPPER`, `SSO_CLIENT_SECRET`, `IMPERSONATION_JWT_SECRET`, `ADMIN_AUTH_MODE=token`, `TEAM_AUTH_MODE=token` |
-| `opensre-sre-agent-env` | `ANTHROPIC_API_KEY`, `CONFIG_SERVICE_URL`, `NEO4J_*`, `CLAUDE_CONFIG_DIR`, integration vars from `.env` |
+| `opensre-config-service-env` | See the `kubectl create secret` example above (includes shared internal service secret). |
+| `opensre-sre-agent-env` | See the example above (LLM key, graph DB env vars, internal service secret, investigate token). |
 | `opensre-web-ui-env` | Optional; chart sets in-cluster service URLs |
 
 Embedded Postgres password: set `postgresql.auth.password` in site overlay and use the same value in `DATABASE_URL`.
@@ -125,6 +132,17 @@ helm upgrade --install opensre charts/opensre \
 ```
 
 Company-specific overlays (hosts, IRSA, extra skills images) belong in a private overlay repo, not in this tree.
+
+## Upgrading / breaking change (internal service auth)
+
+Before upgrading to a release that includes fail-closed internal auth:
+
+1. Generate `INTERNAL_SERVICE_SECRET` and `INVESTIGATE_AUTH_TOKEN` (`openssl rand -hex 32`).
+2. Add `INTERNAL_SERVICE_SECRET` to **config-service** and every caller (sre-agent, orchestrator, slack-bot, teams-bot env secrets, agent-runs cleanup CronJob source secret).
+3. Add matching `INVESTIGATE_AUTH_TOKEN` to sre-agent and every component that calls `/investigate`.
+4. Roll pods. If secrets are missing, **config-service** logs `INTERNAL_SERVICE_SECRET is not set` at startup and internal routes return **503**; **sre-agent** logs missing tokens and returns **503** on protected routes.
+
+Internal credential reads require `X-Internal-Service` (the secret value) and `X-Org-Id` matching the path org.
 
 ## Neo4j backups (optional)
 

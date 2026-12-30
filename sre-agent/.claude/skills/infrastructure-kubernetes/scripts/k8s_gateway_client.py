@@ -22,6 +22,16 @@ import sys
 import httpx
 
 
+def _gateway_internal_headers(*, content_type: bool = False) -> dict[str, str]:  # pragma: allowlist secret
+    secret = os.environ.get("INTERNAL_SERVICE_SECRET", "").strip()
+    if not secret:
+        raise RuntimeError("INTERNAL_SERVICE_SECRET is not configured")
+    headers = {"X-Internal-Service": secret}
+    if content_type:
+        headers["Content-Type"] = "application/json"
+    return headers
+
+
 def is_gateway_mode(cluster_id: str | None) -> bool:
     """Check if we should route through the k8s-gateway."""
     if cluster_id and not os.getenv("K8S_GATEWAY_URL"):
@@ -68,10 +78,7 @@ def execute_command(
         with httpx.Client(timeout=timeout + 5.0) as client:
             response = client.post(
                 url,
-                headers={
-                    "X-Internal-Service": "agent",
-                    "Content-Type": "application/json",
-                },
+                headers=_gateway_internal_headers(content_type=True),  # pragma: allowlist secret
                 json={
                     "cluster_id": cluster_id,
                     "org_id": org_id,
@@ -122,7 +129,7 @@ def list_connected_clusters() -> list[dict]:
         with httpx.Client(timeout=10.0) as client:
             response = client.get(
                 url,
-                headers={"X-Internal-Service": "agent"},
+                headers=_gateway_internal_headers(),  # pragma: allowlist secret
                 params=params,
             )
         if response.status_code >= 400:

@@ -20,12 +20,18 @@ def clear_spawn_state():
 
 def test_lookup_latest_sdk_session_id_gets_expected_query():
     server_simple._team_identity_by_thread["thread-z"] = ("pilot", "SRE")
-    with patch("server_simple.httpx.get") as mock_get:
-        mock_get.return_value = MagicMock(
-            raise_for_status=lambda: None,
-            json=lambda: {"sdk_session_id": "sess-db"},
-        )
-        sid = server_simple._lookup_latest_sdk_session_id("thread-z")
+    with patch.dict(
+        "os.environ",
+        {"INTERNAL_SERVICE_SECRET": "unit-test-internal-secret"},
+        clear=False,
+    ):
+        expected = server_simple.internal_service_headers()
+        with patch("server_simple.httpx.get") as mock_get:
+            mock_get.return_value = MagicMock(
+                raise_for_status=lambda: None,
+                json=lambda: {"sdk_session_id": "sess-db"},
+            )
+            sid = server_simple._lookup_latest_sdk_session_id("thread-z")
     url = (
         mock_get.call_args.args[0]
         if mock_get.call_args.args
@@ -37,7 +43,7 @@ def test_lookup_latest_sdk_session_id_gets_expected_query():
         "org_id": "pilot",
         "team_node_id": "SRE",
     }
-    assert mock_get.call_args.kwargs["headers"] == server_simple._INTERNAL_HEADERS
+    assert mock_get.call_args.kwargs["headers"] == expected
     assert sid == "sess-db"
 
 

@@ -60,6 +60,11 @@ externalSecrets:
       adminTokenRemoteRefKey: opensre/prod/config_service_admin_token
       tokenPepperRemoteRefKey: opensre/prod/config_service_token_pepper
       impersonationJwtSecretRemoteRefKey: opensre/prod/config_service_impersonation_jwt_secret
+    encryptionKey:  # pragma: allowlist secret
+      enabled: true  # pragma: allowlist secret
+      secretName: opensre-config-encryption  # pragma: allowlist secret
+      secretKey: ENCRYPTION_KEY  # pragma: allowlist secret
+      remoteRefKey: opensre/prod/config_column_encryption_key  # pragma: allowlist secret
     agentOpenAI:
       enabled: true
       secretName: opensre-openai
@@ -146,6 +151,10 @@ externalSecrets:
       secretName: opensre-jwt-secret
       secretKey: JWT_SECRET
       remoteRefKey: opensre/prod/jwt_secret
+      internalServiceSecretKey: INTERNAL_SERVICE_SECRET
+      internalServiceSecretRemoteRefKey: opensre/prod/internal_service_secret
+      investigateAuthTokenKey: INVESTIGATE_AUTH_TOKEN
+      investigateAuthTokenRemoteRefKey: opensre/prod/investigate_auth_token
     # Shared Anthropic API key for free trials
     sharedAnthropicKey:
       enabled: false
@@ -223,6 +232,9 @@ services:
   configService:
     enabled: true
     image: "opensre/config-service:v1.0.0"
+    encryptionKey:
+      secretName: opensre-config-encryption
+      secretKey: ENCRYPTION_KEY
     replicas: 1
     servicePort: 8080
     resources:

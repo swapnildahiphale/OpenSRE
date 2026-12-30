@@ -11,6 +11,17 @@ from src.db import repository
 from src.db.models import AgentRun
 from src.db.session import get_db
 
+_TEST_INTERNAL_SECRET = "test-internal-shared-secret"  # pragma: allowlist secret
+
+
+@pytest.fixture(autouse=True)
+def _internal_service_secret(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_SECRET", _TEST_INTERNAL_SECRET)  # pragma: allowlist secret
+
+
+def _internal_headers() -> dict[str, str]:
+    return {"X-Internal-Service": _TEST_INTERNAL_SECRET}  # pragma: allowlist secret
+
 
 @pytest.fixture()
 def db_session():
@@ -51,7 +62,7 @@ def internal_client(db_session):
 def test_put_sdk_session_on_running_run(internal_client, db_session):
     resp = internal_client.put(
         "/api/v1/internal/agent-runs/run-http-1/sdk-session",
-        headers={"X-Internal-Service": "sre-agent"},
+        headers=_internal_headers(),
         json={"sdk_session_id": "sess-http"},
     )
     assert resp.status_code == 200
@@ -65,7 +76,7 @@ def test_put_sdk_session_on_running_run(internal_client, db_session):
 def test_put_sdk_session_unknown_run_404(internal_client):
     resp = internal_client.put(
         "/api/v1/internal/agent-runs/missing/sdk-session",
-        headers={"X-Internal-Service": "sre-agent"},
+        headers=_internal_headers(),
         json={"sdk_session_id": "sess-x"},
     )
     assert resp.status_code == 404
@@ -74,7 +85,7 @@ def test_put_sdk_session_unknown_run_404(internal_client):
 def test_put_sdk_session_blank_422(internal_client):
     resp = internal_client.put(
         "/api/v1/internal/agent-runs/run-http-1/sdk-session",
-        headers={"X-Internal-Service": "sre-agent"},
+        headers=_internal_headers(),
         json={"sdk_session_id": ""},
     )
     assert resp.status_code == 422
@@ -95,7 +106,7 @@ def test_get_latest_sdk_session(internal_client, db_session):
     db_session.commit()
     resp = internal_client.get(
         "/api/v1/internal/agent-runs/latest-sdk-session",
-        headers={"X-Internal-Service": "sre-agent"},
+        headers=_internal_headers(),
         params={
             "correlation_id": "t-http",
             "org_id": "local",
@@ -109,7 +120,7 @@ def test_get_latest_sdk_session(internal_client, db_session):
 def test_get_latest_sdk_session_null_when_unset(internal_client):
     resp = internal_client.get(
         "/api/v1/internal/agent-runs/latest-sdk-session",
-        headers={"X-Internal-Service": "sre-agent"},
+        headers=_internal_headers(),
         params={
             "correlation_id": "t-http",
             "org_id": "local",
@@ -124,7 +135,7 @@ def test_get_latest_sdk_session_is_not_captured_as_run_id(internal_client):
     """Static path must win over GET /agent-runs/{run_id}."""
     resp = internal_client.get(
         "/api/v1/internal/agent-runs/latest-sdk-session",
-        headers={"X-Internal-Service": "sre-agent"},
+        headers=_internal_headers(),
         params={
             "correlation_id": "t-http",
             "org_id": "local",

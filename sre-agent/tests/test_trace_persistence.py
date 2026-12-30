@@ -3,7 +3,13 @@
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
 import server_simple
+
+
+@pytest.fixture(autouse=True)
+def _internal_service_secret(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_SECRET", "unit-test-internal-secret")  # pragma: allowlist secret
 
 
 def _captured_patch_body(mock_patch):
@@ -195,9 +201,15 @@ def test_complete_agent_run_includes_sdk_session_id(monkeypatch):
 
 
 def test_persist_sdk_session_id_puts_expected_body():
-    with patch("server_simple.httpx.put") as mock_put:
-        mock_put.return_value = MagicMock(raise_for_status=lambda: None)
-        server_simple._persist_sdk_session_id("run-1", "sess-abc")
+    with patch.dict(
+        "os.environ",
+        {"INTERNAL_SERVICE_SECRET": "unit-test-internal-secret"},  # pragma: allowlist secret
+        clear=False,
+    ):
+        expected = server_simple.internal_service_headers()
+        with patch("server_simple.httpx.put") as mock_put:
+            mock_put.return_value = MagicMock(raise_for_status=lambda: None)
+            server_simple._persist_sdk_session_id("run-1", "sess-abc")
     url = (
         mock_put.call_args.args[0]
         if mock_put.call_args.args
@@ -205,7 +217,7 @@ def test_persist_sdk_session_id_puts_expected_body():
     )
     assert url.endswith("/api/v1/internal/agent-runs/run-1/sdk-session")
     assert mock_put.call_args.kwargs["json"] == {"sdk_session_id": "sess-abc"}
-    assert mock_put.call_args.kwargs["headers"] == server_simple._INTERNAL_HEADERS
+    assert mock_put.call_args.kwargs["headers"] == expected
     assert mock_put.call_args.kwargs["timeout"] == 5.0
 
 

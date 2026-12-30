@@ -110,7 +110,7 @@ async def _make_sse_runner(
     ):
         with patch("investigation_runner.Config") as mock_cfg:
             mock_cfg.return_value.SRE_AGENT_URL = "http://agent:8001"
-            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = ""
+            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = "test-investigate-token"
             mock_cfg.return_value.WEB_UI_PUBLIC_BASE_URL = web_ui_base_url
             await run_investigation(
                 thread_id="teams-test",
@@ -155,7 +155,7 @@ async def test_run_investigation_includes_trigger_actor():
     ):
         with patch("investigation_runner.Config") as mock_cfg:
             mock_cfg.return_value.SRE_AGENT_URL = "http://agent:8001"
-            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = ""
+            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = "test-investigate-token"
             mock_cfg.return_value.WEB_UI_PUBLIC_BASE_URL = ""
             await run_investigation(
                 thread_id="teams-test",
@@ -270,7 +270,7 @@ async def test_sse_read_timeout_sends_error_card():
     ) as mock_cls:
         with patch("investigation_runner.Config") as mock_cfg:
             mock_cfg.return_value.SRE_AGENT_URL = "http://agent:8001"
-            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = ""
+            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = "test-investigate-token"
             mock_cfg.return_value.WEB_UI_PUBLIC_BASE_URL = ""
             await run_investigation(
                 thread_id="teams-test",
@@ -373,7 +373,7 @@ async def test_progress_updates_include_run_link():
     ):
         with patch("investigation_runner.Config") as mock_cfg:
             mock_cfg.return_value.SRE_AGENT_URL = "http://agent:8001"
-            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = ""
+            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = "test-investigate-token"
             mock_cfg.return_value.WEB_UI_PUBLIC_BASE_URL = "https://opensre.example.com"
             with patch("investigation_runner.UPDATE_INTERVAL_SECONDS", 0):
                 await run_investigation(
@@ -427,7 +427,7 @@ async def test_run_started_immediate_progress_leaves_throttle_for_thought():
     ):
         with patch("investigation_runner.Config") as mock_cfg:
             mock_cfg.return_value.SRE_AGENT_URL = "http://agent:8001"
-            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = ""
+            mock_cfg.return_value.INVESTIGATE_AUTH_TOKEN = "test-investigate-token"
             mock_cfg.return_value.WEB_UI_PUBLIC_BASE_URL = "https://opensre.example.com"
             await run_investigation(
                 thread_id="teams-test",

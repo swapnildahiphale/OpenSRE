@@ -59,29 +59,22 @@ print(f"✅ SandboxManager initialized (namespace={namespace}, image={image})")
 MAX_CONCURRENT_INVESTIGATIONS = int(os.getenv("MAX_CONCURRENT_INVESTIGATIONS", "8"))
 _investigation_semaphore = asyncio.Semaphore(MAX_CONCURRENT_INVESTIGATIONS)
 
-# Service-to-service auth for /investigate and /interrupt.
-# In production, set via K8s Secret (shared between slack-bot, orchestrator, and sre-agent).
-# If unset, auth is disabled (local dev with `make dev`).
-INVESTIGATE_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "")
-if INVESTIGATE_AUTH_TOKEN:
-    print("🔒 /investigate auth enabled (INVESTIGATE_AUTH_TOKEN is set)")
-else:
-    print(
-        "⚠️  /investigate auth disabled (INVESTIGATE_AUTH_TOKEN not set — local dev only)"
+# Service-to-service auth for /investigate and /interrupt (fail-closed).
+INVESTIGATE_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
+
+if not INVESTIGATE_AUTH_TOKEN:
+    logger.error(
+        "INVESTIGATE_AUTH_TOKEN is not set; /investigate and /interrupt fail closed with HTTP 503"
     )
 
 
 def require_service_auth(request: Request) -> None:
-    """Verify service-to-service auth token on /investigate and /interrupt.
-
-    In production, only slack-bot and orchestrator should call these endpoints.
-    The token prevents any compromised pod from forging tenant context
-    and hijacking credential-proxy.
-
-    Skipped when INVESTIGATE_AUTH_TOKEN is not configured (local dev).
-    """
+    """Verify service-to-service auth token on /investigate and /interrupt."""
     if not INVESTIGATE_AUTH_TOKEN:
-        return
+        raise HTTPException(
+            status_code=503,
+            detail="Service authentication is not configured",
+        )
 
     auth_header = request.headers.get("authorization", "")
     if not auth_header.lower().startswith("bearer "):

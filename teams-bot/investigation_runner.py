@@ -71,10 +71,15 @@ def shape_answers_from_card_data(
 
 
 def _headers(cfg: Config) -> dict[str, str]:
-    headers = {"Accept": "text/event-stream"}
-    if cfg.INVESTIGATE_AUTH_TOKEN:
-        headers["Authorization"] = f"Bearer {cfg.INVESTIGATE_AUTH_TOKEN}"
-    return headers
+    token = (cfg.INVESTIGATE_AUTH_TOKEN or "").strip()
+    if not token:
+        raise RuntimeError(
+            "INVESTIGATE_AUTH_TOKEN is not set; cannot call sre-agent (fail-closed)"
+        )
+    return {
+        "Accept": "text/event-stream",
+        "Authorization": f"Bearer {token}",
+    }
 
 
 async def queue_message(*, thread_id: str, text: str) -> dict:

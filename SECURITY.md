@@ -138,6 +138,9 @@ Use this checklist before exposing any OpenSRE deployment beyond a personal lapt
 
 ### Authentication & network controls
 
+- [ ] **`INTERNAL_SERVICE_SECRET`** set on config-service and every caller of `/api/v1/internal/*` (`X-Internal-Service` header). Generate with `openssl rand -hex 32`.
+- [ ] **`INVESTIGATE_AUTH_TOKEN`** set on sre-agent and callers of `/investigate` (orchestrator, slack-bot, teams-bot). Must match the agent value.
+- [ ] Internal credential reads include **`X-Org-Id`** matching the target org.
 - [ ] Admin token rotated from the auto-generated default before first exposure.
 - [ ] Agent port (8001/8000) not published to `0.0.0.0`; all traffic enters via the proxy.
 - [ ] Firewall / security group allows only the proxy's IP range to reach the agent.

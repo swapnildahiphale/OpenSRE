@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session
 
 from ...db.scheduled_jobs import ScheduledJob
 from ...db.session import get_db
+from src.api.internal_auth import require_internal_service as _require_internal_service
+
 from ..auth import TeamPrincipal, require_team_auth
 
 logger = structlog.get_logger(__name__)
@@ -316,14 +318,6 @@ internal_router = APIRouter(prefix="/api/v1/internal/scheduled-jobs", tags=["int
 # Claim timeout: if a job was claimed more than 10 minutes ago and not
 # completed, consider it abandoned and re-claimable.
 CLAIM_TIMEOUT_SECONDS = 600
-
-
-def _require_internal_service(
-    x_internal_service: str = Header(default="", alias="X-Internal-Service"),
-) -> str:
-    if not x_internal_service:
-        raise HTTPException(status_code=401, detail="Missing internal service header")
-    return x_internal_service
 
 
 @internal_router.get("/due")

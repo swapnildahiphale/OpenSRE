@@ -162,6 +162,18 @@ spec:
               {{- else }}
               value: ""
               {{- end }}
+            {{- if .Values.externalSecrets.enabled }}
+            # Config-service internal API + /investigate (ESO jwt secret)
+{{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
+{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
+            {{- if .Values.services.agent.sandbox.enabled }}
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | quote }}
+                  key: {{ .Values.externalSecrets.contract.jwtSecret.secretKey | quote }}
+            {{- end }}
+            {{- end }}
             # =================================================================
             # Sandbox Mode Configuration
             # =================================================================
@@ -187,20 +199,7 @@ spec:
             # Router namespace (for sandbox-router service)
             - name: ROUTER_NAMESPACE
               value: {{ .Values.namespace | quote }}
-            # JWT secret for signing sandbox tokens
-            {{- if .Values.externalSecrets.enabled }}
-            - name: JWT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
-                  key: {{ .Values.externalSecrets.contract.jwtSecret.secretKey | default "JWT_SECRET" }}
-            # Service-to-service auth for /investigate (shared with slack-bot)
-            - name: INVESTIGATE_AUTH_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
-                  key: {{ .Values.externalSecrets.contract.jwtSecret.investigateAuthTokenKey | default "INVESTIGATE_AUTH_TOKEN" }}
-            {{- end }}
+
             {{- end }}
             # =================================================================
             # Warm Pool Configuration

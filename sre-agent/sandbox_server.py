@@ -151,7 +151,7 @@ async def list_sessions():
     }
 
 
-_CLAIM_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "")
+_CLAIM_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
 _claim_lock = asyncio.Lock()
 
 
@@ -171,14 +171,18 @@ async def claim_sandbox(request: ClaimRequest, raw_request: Request):
     import stat
     from pathlib import Path
 
-    # Require service-to-service auth (same token as /investigate)
-    if _CLAIM_AUTH_TOKEN:
-        auth_header = raw_request.headers.get("authorization", "")
-        if not auth_header.lower().startswith("bearer "):
-            raise HTTPException(status_code=401, detail="Missing Authorization header")
-        token = auth_header.split(" ", 1)[1].strip()
-        if not secrets.compare_digest(token, _CLAIM_AUTH_TOKEN):
-            raise HTTPException(status_code=403, detail="Invalid service token")
+    # Require service-to-service auth (same token as /investigate; fail-closed).
+    if not _CLAIM_AUTH_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="Service authentication is not configured",
+        )
+    auth_header = raw_request.headers.get("authorization", "")
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing Authorization header")
+    token = auth_header.split(" ", 1)[1].strip()
+    if not secrets.compare_digest(token, _CLAIM_AUTH_TOKEN):
+        raise HTTPException(status_code=403, detail="Invalid service token")
 
     jwt_path = Path("/tmp/sandbox-jwt")
 

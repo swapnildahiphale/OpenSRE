@@ -67,12 +67,9 @@ spec:
             # Agent service URL (for investigations)
             - name: SRE_AGENT_URL
               value: {{ printf "http://opensre-agent.%s.svc.cluster.local:%d" .Values.namespace (.Values.services.agent.servicePort | int) | quote }}
-            # Service-to-service auth for sre-agent /investigate (must match agent's INVESTIGATE_AUTH_TOKEN)
-            - name: INVESTIGATE_AUTH_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
-                  key: {{ .Values.externalSecrets.contract.jwtSecret.investigateAuthTokenKey | default "INVESTIGATE_AUTH_TOKEN" }}
+            # Service-to-service auth for sre-agent /investigate and config-service internal APIs
+{{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
+{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
             # Config Service (for multi-tenancy)
             - name: CONFIG_SERVICE_URL
               value: {{ required "global.configService.url is required" .Values.global.configService.url | quote }}

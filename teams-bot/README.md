@@ -15,7 +15,7 @@ Set these in the repo root `.env` (see `env.example`):
 | `TEAMS_APP_PASSWORD` | Client secret |
 | `TEAMS_TENANT_ID` | Azure AD tenant ID |
 | `SRE_AGENT_URL` | sre-agent base URL (default `http://localhost:8000`) |
-| `INVESTIGATE_AUTH_TOKEN` | Bearer token for `/investigate` and `/answer` |
+| `INVESTIGATE_AUTH_TOKEN` | **Required.** Bearer token for sre-agent `/investigate` and `/answer` (must match agent; generate with `openssl rand -hex 32`) |
 | `WEB_UI_PUBLIC_BASE_URL` | Web console origin for “View in OpenSRE” links on live progress and final replies (e.g. `http://localhost:3002`) |
 | `PORT` | HTTP listen port (default `3978`) |
 

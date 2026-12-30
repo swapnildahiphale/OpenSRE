@@ -71,6 +71,9 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: console
       ENV_FILE_PATH: /repo/.env  # Path to .env file for write-back
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
+      # Set in .env (see .env.example — config_service/scripts/generate-encryption-key.py).
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}  # pragma: allowlist secret
     ports:
       - "8081:8080"
     volumes:
@@ -162,6 +165,8 @@ services:
     environment:
       # Config service integration
       - CONFIG_SERVICE_URL=http://config-service:8080
+      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
+      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:-opensre-local-investigate-dev-token}  # pragma: allowlist secret
       - WEB_UI_PUBLIC_BASE_URL=${WEB_UI_PUBLIC_BASE_URL:-http://localhost:3002}
       # Tenant context for config loading
       - OPENSRE_TENANT_ID=local
@@ -332,6 +337,8 @@ services:
     environment:
       - SRE_AGENT_URL=http://sre-agent:8000
       - CONFIG_SERVICE_URL=http://config-service:8080
+      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
+      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:-opensre-local-investigate-dev-token}  # pragma: allowlist secret
       - CONFIG_MODE=${CONFIG_MODE:-}
     depends_on:
       - sre-agent
@@ -371,6 +378,8 @@ services:
       - .env
     environment:
       - SRE_AGENT_URL=http://sre-agent:8000
+      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
+      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:-opensre-local-investigate-dev-token}  # pragma: allowlist secret
       - WEB_UI_PUBLIC_BASE_URL=${WEB_UI_PUBLIC_BASE_URL:-http://localhost:3002}
       - PORT=3978
     ports:
