@@ -30,7 +30,8 @@ import httpx
 import investigation_lifecycle as _il
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+import simple_mode_auth as sma
 from memory.neo4j_conn import NEO4J_DATABASE, get_driver
 from memory.retrieval import EpisodeRetriever
 from memory.store import EpisodeStore
@@ -161,12 +162,37 @@ def _thread_tenancy(thread_id: str) -> tuple[str, str]:
     return _team_identity_by_thread.get(thread_id, (_ORG_ID, _TEAM_NODE_ID))
 
 
+def _caller_auth(request: Request) -> sma.CallerAuth:
+    ctx = getattr(request.state, "caller_auth", None)
+    if ctx is None:
+        raise HTTPException(status_code=401, detail="Missing Authorization header")
+    return ctx
+
+
 def _tenancy_from_request(request: Request) -> tuple[str, str]:
-    """Resolve tenancy from request Authorization / X-OpenSRE-Team-Token; env fallback."""
-    token = _extract_team_token(request)
-    if token:
-        return _resolve_team_identity(token)
-    return _ORG_ID, _TEAM_NODE_ID
+    """Resolve tenancy from authenticated caller (middleware)."""
+    ctx = _caller_auth(request)
+    return ctx.org_id, ctx.team_node_id
+
+
+def _require_thread_access(thread_id: str, request: Request) -> sma.CallerAuth:
+    """Ensure the caller may access this thread_id."""
+    caller = _caller_auth(request)
+    tid = (thread_id or "").strip()
+    if not tid:
+        raise HTTPException(status_code=400, detail="thread_id is required")
+
+    if tid in _team_identity_by_thread:
+        org, team = _team_identity_by_thread[tid]
+        sma.assert_same_team(caller, org, team)
+        return caller
+
+    if tid in _background_tasks or tid in _active_sessions:
+        raise HTTPException(
+            status_code=403,
+            detail="Thread belongs to another team",
+        )
+    return caller
 
 
 def _normalize_trigger_source(value: Optional[str]) -> str:
@@ -548,6 +574,36 @@ app = FastAPI(
     description="AI SRE agent for incident investigation - in-process mode (no sandboxes)",
     version="0.3.0",
 )
+
+_investigate_rate_limiter = sma.build_investigate_rate_limiter()
+_memory_search_rate_limiter = sma.build_memory_search_rate_limiter()
+
+
+@app.middleware("http")
+async def _simple_mode_auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if path == "/health" or path.startswith("/proxy/files/"):
+        return await call_next(request)
+
+    try:
+        ctx = sma.authenticate_request(
+            request,
+            config_service_url=_CONFIG_SERVICE_URL,
+            fallback_org_id=_ORG_ID,
+            fallback_team_id=_TEAM_NODE_ID,
+        )
+        if path == "/investigate" and request.method == "POST":
+            _investigate_rate_limiter.check(ctx.rate_limit_key)
+        elif path == "/memory/search" and request.method == "POST":
+            _memory_search_rate_limiter.check(ctx.rate_limit_key)
+    except HTTPException as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail},
+        )
+
+    request.state.caller_auth = ctx
+    return await call_next(request)
 # ---------------------------------------------------------------------------
 # ⚠️  DoS / hardening note (follow-up: issue #36)
 #
@@ -704,8 +760,9 @@ async def health():
 
 
 @app.get("/threads/{thread_id}/active")
-async def thread_active(thread_id: str):
+async def thread_active(thread_id: str, http_request: Request):
     """Whether an in-process background session can accept follow-up messages."""
+    _require_thread_access(thread_id, http_request)
     session = _active_sessions.get(thread_id)
     return {
         "active": thread_id in _background_tasks,
@@ -1216,10 +1273,21 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
     thread_id = investigate_request.thread_id or f"thread-{uuid.uuid4().hex[:8]}"
     is_new = thread_id not in _background_tasks
 
-    team_token = _extract_team_token(http_request)
-    if team_token:
-        _team_token_by_thread[thread_id] = team_token
-        _team_identity_by_thread[thread_id] = _resolve_team_identity(team_token)
+    caller = _caller_auth(http_request)
+    if thread_id in _team_identity_by_thread:
+        org, team = _team_identity_by_thread[thread_id]
+        sma.assert_same_team(caller, org, team)
+    elif thread_id in _background_tasks or thread_id in _active_sessions:
+        raise HTTPException(
+            status_code=403,
+            detail="Thread belongs to another team",
+        )
+
+    _team_identity_by_thread[thread_id] = (caller.org_id, caller.team_node_id)
+    if not caller.is_service_token:
+        _team_token_by_thread[thread_id] = caller.raw_token
+    else:
+        _team_token_by_thread.pop(thread_id, None)
 
     if investigate_request.trigger_source:
         _trigger_source_by_thread[thread_id] = _normalize_trigger_source(
@@ -1228,8 +1296,12 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
 
     body_actor = _normalize_trigger_actor(investigate_request.trigger_actor)
     inferred = None
-    if not body_actor and team_token:
-        inferred = _actor_from_auth_me(_fetch_auth_me(team_token))
+    if not body_actor and not caller.is_service_token:
+        inferred = _actor_from_auth_me(
+            _fetch_auth_me(caller.raw_token) or {},
+        ) or _normalize_trigger_actor(caller.actor_name) or _normalize_trigger_actor(
+            caller.actor_email
+        )
     actor = body_actor or inferred
     if actor:
         _trigger_actor_by_thread[thread_id] = actor
@@ -1301,7 +1373,7 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
 
 
 @app.post("/interrupt")
-async def interrupt(request: InterruptRequest):
+async def interrupt(request: InterruptRequest, http_request: Request):
     """
     Interrupt a running investigation.
 
@@ -1309,6 +1381,7 @@ async def interrupt(request: InterruptRequest):
     task's execute() loop emits the interrupted result event to the active
     /investigate SSE stream.
     """
+    _require_thread_access(request.thread_id, http_request)
     if request.thread_id not in _active_sessions:
         raise HTTPException(404, f"No active session for thread {request.thread_id}")
 
@@ -1326,7 +1399,10 @@ async def interrupt(request: InterruptRequest):
 
 
 @app.post("/threads/{thread_id}/queue-message", response_model=QueueMessageResponse)
-async def queue_message(thread_id: str, body: QueueMessageRequest):
+async def queue_message(
+    thread_id: str, body: QueueMessageRequest, http_request: Request
+):
+    _require_thread_access(thread_id, http_request)
     text = (body.text or "").strip()
     if not text:
         raise HTTPException(400, "text is required")
@@ -1356,10 +1432,11 @@ async def queue_message(thread_id: str, body: QueueMessageRequest):
 
 
 @app.post("/answer")
-async def answer(request: AnswerRequest):
+async def answer(request: AnswerRequest, http_request: Request):
     """
     Send answer to agent's AskUserQuestion.
     """
+    _require_thread_access(request.thread_id, http_request)
     session = _active_sessions.get(request.thread_id)
     if session is None:
         raise HTTPException(404, f"No active session for thread {request.thread_id}")

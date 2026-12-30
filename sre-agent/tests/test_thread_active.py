@@ -19,26 +19,32 @@ def clear_thread_state():
     server_simple._active_sessions.clear()
     server_simple._message_queues.clear()
     server_simple._response_queues.clear()
+    server_simple._team_identity_by_thread.clear()
     yield
     server_simple._background_tasks.clear()
     server_simple._active_sessions.clear()
     server_simple._message_queues.clear()
     server_simple._response_queues.clear()
+    server_simple._team_identity_by_thread.clear()
 
 
-def test_thread_active_false_when_unknown(client):
-    resp = client.get("/threads/thread-missing/active")
+def test_thread_active_false_when_unknown(client, service_auth_headers):
+    resp = client.get("/threads/thread-missing/active", headers=service_auth_headers)
     assert resp.status_code == 200
     assert resp.json() == {"active": False, "sdk_session_id": None}
 
 
-def test_thread_active_true_when_background_task_exists(client):
+def test_thread_active_when_background_task_exists(client, service_auth_headers):
+    server_simple._team_identity_by_thread["thread-1"] = (
+        server_simple._ORG_ID,
+        server_simple._TEAM_NODE_ID,
+    )
     server_simple._background_tasks["thread-1"] = MagicMock()
     session = MagicMock()
     session.session_id = "sess-live"
     server_simple._active_sessions["thread-1"] = session
 
-    resp = client.get("/threads/thread-1/active")
+    resp = client.get("/threads/thread-1/active", headers=service_auth_headers)
     assert resp.status_code == 200
     assert resp.json() == {"active": True, "sdk_session_id": "sess-live"}
 
@@ -56,7 +62,11 @@ class _StubSession:
 
 
 def test_background_task_finally_removes_thread_from_active_map(monkeypatch):
-    monkeypatch.setattr("agent.InteractiveAgentSession", _StubSession)
+    pytest.importorskip("claude_agent_sdk")
+    async def fake_start(thread_id, team_config, resume):
+        return _StubSession()
+
+    monkeypatch.setattr(server_simple, "_start_interactive_session", fake_start)
     thread_id = "thread-finally"
 
     async def launch():

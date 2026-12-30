@@ -48,11 +48,6 @@ def test_investigate_resolves_team_identity(monkeypatch):
     monkeypatch.setattr(server_simple, "_message_queues", {})
     monkeypatch.setattr(server_simple, "_response_queues", {})
     monkeypatch.setattr(server_simple, "_team_identity_by_thread", {})
-    monkeypatch.setattr(
-        server_simple,
-        "_resolve_team_identity",
-        lambda _t: ("pilot", "SRE"),
-    )
 
     client = TestClient(server_simple.app)
     with patch.object(
