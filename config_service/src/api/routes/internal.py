@@ -4,6 +4,7 @@ These endpoints are not exposed externally and use internal auth.
 """
 
 import json
+import os
 import uuid as uuid_lib
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -842,14 +843,19 @@ def get_integration_credentials(
     directly — avoids per-integration proxy endpoints in config_service.
     The EncryptedJSONB column auto-decrypts on read.
     """
-    integration = (
-        session.query(Integration)
-        .filter(
-            Integration.org_id == org_id,
-            Integration.integration_id == integration_id,
+    from src.crypto.encryption import EncryptionError
+
+    try:
+        integration = (
+            session.query(Integration)
+            .filter(
+                Integration.org_id == org_id,
+                Integration.integration_id == integration_id,
+            )
+            .first()
         )
-        .first()
-    )
+    except EncryptionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     if not integration:
         raise HTTPException(
@@ -870,10 +876,15 @@ def get_integration_credentials(
         caller="internal_service",
     )
 
+    try:
+        config = integration.config
+    except EncryptionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     return {
         "integration_id": integration_id,
         "status": integration.status,
-        "config": integration.config,  # Auto-decrypted by EncryptedJSONB
+        "config": config,
     }
 
 
