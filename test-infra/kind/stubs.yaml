@@ -1,0 +1,71 @@
+# Stub services for the Kind sandbox E2E. Headless, so they also work where
+# ClusterIP routing is broken. Names match what SandboxManager puts in sandboxes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: credential-resolver-svc
+  namespace: opensre
+spec:
+  clusterIP: None
+  selector:
+    app: credential-resolver-stub
+  ports:
+    - port: 8002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: credential-resolver-stub
+  namespace: opensre
+spec:
+  selector:
+    matchLabels:
+      app: credential-resolver-stub
+  template:
+    metadata:
+      labels:
+        app: credential-resolver-stub
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: stub
+          image: opensre/credential-resolver-stub:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: credential-resolver-stub
+                  key: ANTHROPIC_API_KEY
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opensre-config-service
+  namespace: opensre
+spec:
+  clusterIP: None
+  selector:
+    app: opensre-config-service-stub
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opensre-config-service-stub
+  namespace: opensre
+spec:
+  selector:
+    matchLabels:
+      app: opensre-config-service-stub
+  template:
+    metadata:
+      labels:
+        app: opensre-config-service-stub
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: stub
+          image: opensre/config-service-stub:dev
+          imagePullPolicy: IfNotPresent

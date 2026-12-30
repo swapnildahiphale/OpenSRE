@@ -1,14 +1,20 @@
-# Kind in-cluster sandbox E2E — agent (server.py) + sandbox-router only.  # pragma: allowlist secret
+# Kind in-cluster sandbox E2E — agent (server.py) + sandbox-router only.
 namespace: opensre
+createNamespace: false
 
 global:
   imagePullPolicy: IfNotPresent
+  configService:
+    url: http://opensre-config-service.opensre:8080
 
 ingress:
   enabled: false
 
 externalSecrets:
-  enabled: true  # pragma: allowlist secret
+  enabled: false
+  contract:
+    jwtSecret:
+      enabled: false
 
 postgresql:
   enabled: false
@@ -37,7 +43,7 @@ services:
     image: opensre/sandbox-router:kind
     replicas: 1
     networkPolicy:
-      enabled: false
+      enabled: true  # pragma: allowlist secret
 
   sandboxCleanup:
     enabled: false
@@ -57,17 +63,8 @@ services:
     extraEnv:
       - name: DISABLE_GVISOR
         value: "true"  # pragma: allowlist secret
-      - name: OPENSRE_SANDBOX_SIMPLE_POD
-        value: "1"
-      - name: CONFIG_SERVICE_URL
-        value: "http://127.0.0.1:8080"
-      - name: SANDBOX_CONFIG_SERVICE_URL
-        value: "http://127.0.0.1:8080"
-      # Kind: ClusterIP routing can fail; use headless service (see deploy script).
+      # Kind: ClusterIP routing can fail; use the headless service instead.
       - name: SANDBOX_ROUTER_BASE_URL
         value: "http://sandbox-router-headless.opensre.svc.cluster.local:8080"  # pragma: allowlist secret
-      - name: ANTHROPIC_API_KEY
-        valueFrom:
-          secretKeyRef:
-            name: opensre-jwt-secret
-            key: ANTHROPIC_API_KEY
+    cleanup:
+      enabled: false

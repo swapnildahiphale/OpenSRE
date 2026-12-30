@@ -1,5 +1,5 @@
 # Use when ClusterIP → pod routing is broken (some Kind/kube-proxy setups).
-# Point the agent at the headless router DNS name on port 8080.  # pragma: allowlist secret
+# Point the agent at the headless router DNS name on port 8080.
 apiVersion: v1
 kind: Service
 metadata:
