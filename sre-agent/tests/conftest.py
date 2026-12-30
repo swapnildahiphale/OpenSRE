@@ -13,7 +13,7 @@ import simple_mode_auth as sma
 # Never export telemetry from the test suite.
 os.environ["OBSERVABILITY_BACKEND"] = "none"
 os.environ.setdefault("INTERNAL_SERVICE_SECRET", "unit-test-internal-secret")  # pragma: allowlist secret
-os.environ.setdefault("INVESTIGATE_AUTH_TOKEN", "unit-test-investigate-token")  # pragma: allowlist secret
+os.environ.setdefault("INVESTIGATE_AUTH_TOKEN", "unit-test-investigate-token-0123456789")  # pragma: allowlist secret
 
 SRE_AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if SRE_AGENT_ROOT not in sys.path:
