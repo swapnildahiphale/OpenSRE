@@ -73,7 +73,7 @@ def test_upsert_same_correlation_overwrites_not_appends(clean_store):
 
 def test_get_by_correlation_roundtrip(clean_store):
     clean_store.upsert_episode(_episode("c9", "dns", True, 0.8))
-    got = clean_store.get_by_correlation("c9")
+    got = clean_store.get_by_correlation("c9", "acme", "team1")
     assert (
         got is not None
         and got.root_cause == "dns"
@@ -85,5 +85,39 @@ def test_extraction_status_roundtrip(clean_store):
     ep = _episode("c-fail", None, False, 0.1)
     ep.extraction_status = "failed"
     clean_store.upsert_episode(ep)
-    got = clean_store.get_by_correlation("c-fail")
+    got = clean_store.get_by_correlation("c-fail", "acme", "team1")
     assert got is not None and got.extraction_status == "failed"
+
+
+def test_same_thread_id_in_two_orgs_is_two_episodes(clean_store):
+    clean_store.upsert_episode(_episode("shared", "org acme cause", True, 0.8))  # pragma: allowlist secret
+    other = _episode("shared", "other cause", False, 0.1)
+    other.org_id = "other-org"
+    clean_store.upsert_episode(other)
+
+    acme = clean_store.get_by_correlation("shared", "acme", "team1")
+    assert acme is not None and acme.root_cause == "org acme cause"
+    theirs = clean_store.get_by_correlation("shared", "other-org", "team1")
+    assert theirs is not None and theirs.root_cause == "other cause"
+    assert clean_store.get_by_correlation("shared", "other-org", "team2") is None
+
+
+def test_schema_migrates_from_the_global_correlation_key(clean_store):
+    from memory.neo4j_conn import NEO4J_DATABASE, get_driver  # pragma: allowlist secret
+
+    with get_driver().session(database=NEO4J_DATABASE) as s:  # pragma: allowlist secret
+        s.run("DROP CONSTRAINT episode_tenant_correlation IF EXISTS")
+        s.run(
+            "CREATE CONSTRAINT episode_correlation IF NOT EXISTS "
+            "FOR (e:Episode) REQUIRE e.correlation_id IS UNIQUE"
+        )
+        s.run("CREATE (:Episode {correlation_id: 'legacy', org_id: 'acme'})")
+
+    clean_store.ensure_schema()
+    clean_store.ensure_schema()
+
+    with get_driver().session(database=NEO4J_DATABASE) as s:  # pragma: allowlist secret
+        names = {r["name"] for r in s.run("SHOW CONSTRAINTS YIELD name")}
+    assert "episode_tenant_correlation" in names
+    assert "episode_correlation" not in names
+    assert clean_store.get_by_correlation("legacy", "acme", None) is not None

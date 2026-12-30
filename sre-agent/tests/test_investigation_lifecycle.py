@@ -30,7 +30,7 @@ def test_finalize_consolidates_via_prior(monkeypatch):
     captured = {}
 
     class FakeStore:
-        def get_by_correlation(self, cid):
+        def get_by_correlation(self, cid, org_id, team_node_id):
             return Episode(
                 episode_id="e1",
                 correlation_id=cid,
@@ -89,7 +89,7 @@ def test_finalize_persists_failed_status(monkeypatch):
     captured = {}
 
     class FakeStore:
-        def get_by_correlation(self, cid):
+        def get_by_correlation(self, cid, org_id, team_node_id):
             return None
 
         def upsert_episode(self, ep):

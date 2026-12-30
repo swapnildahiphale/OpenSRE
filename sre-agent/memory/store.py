@@ -28,10 +28,19 @@ class EpisodeStore:
                 logger.warning(
                     "[MEMORY] could not set CYPHER 25 default language: %s", e
                 )
+            # Episodes used to be keyed on correlation_id alone, which let one team
+            # overwrite another's. The new constraint comes first, so there is never a
+            # moment without one.
             s.run(
-                "CREATE CONSTRAINT episode_correlation IF NOT EXISTS "
-                "FOR (e:Episode) REQUIRE e.correlation_id IS UNIQUE"
+                "MATCH (e:Episode) WHERE e.team_node_id IS NULL "
+                "SET e.team_node_id = ''"
             )
+            s.run(
+                "CREATE CONSTRAINT episode_tenant_correlation IF NOT EXISTS "
+                "FOR (e:Episode) "
+                "REQUIRE (e.org_id, e.team_node_id, e.correlation_id) IS UNIQUE"
+            )
+            s.run("DROP CONSTRAINT episode_correlation IF EXISTS")
             s.run(
                 "CREATE CONSTRAINT strategy_id IF NOT EXISTS "
                 "FOR (st:Strategy) REQUIRE st.strategy_id IS UNIQUE"
@@ -49,8 +58,6 @@ class EpisodeStore:
         props = {
             "episode_id": ep.episode_id,
             "agent_run_id": ep.agent_run_id,
-            "org_id": ep.org_id,
-            "team_node_id": ep.team_node_id,
             "issue_type": ep.issue_type,
             "issue_description": ep.issue_description,
             "severity": ep.severity,
@@ -71,7 +78,9 @@ class EpisodeStore:
         with self._session() as s:
             s.run(
                 """
-                MERGE (e:Episode {correlation_id: $correlation_id})
+                MERGE (e:Episode {
+                    org_id: $org, team_node_id: $team, correlation_id: $correlation_id
+                })
                 ON CREATE SET e.created_at = $props.created_at
                 SET e += $props
                 WITH e
@@ -83,6 +92,8 @@ class EpisodeStore:
                 MATCH (svc:Service {name: sname})
                 MERGE (e)-[:AFFECTED]->(svc)
                 """,
+                org=ep.org_id,
+                team=ep.team_node_id or "",
                 correlation_id=ep.correlation_id,
                 props=props,
                 service_names=service_names,
@@ -93,10 +104,19 @@ class EpisodeStore:
             service_names,
         )
 
-    def get_by_correlation(self, correlation_id: str) -> Optional[Episode]:
+    def get_by_correlation(
+        self, correlation_id: str, org_id: str, team_node_id: Optional[str]
+    ) -> Optional[Episode]:
         with self._session() as s:
             rec = s.run(
-                "MATCH (e:Episode {correlation_id: $cid}) RETURN e AS e",
+                """
+                MATCH (e:Episode {
+                    org_id: $org, team_node_id: $team, correlation_id: $cid
+                })
+                RETURN e AS e
+                """,
+                org=org_id,
+                team=team_node_id or "",
                 cid=correlation_id,
             ).single()
         if not rec:

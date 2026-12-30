@@ -7,7 +7,6 @@ in-index pre-filtering with the same public interface.
 """
 
 import json
-import logging
 from typing import Optional
 
 from neo4j_graphrag.retrievers import VectorCypherRetriever
@@ -16,8 +15,6 @@ from neo4j_graphrag.types import RetrieverResultItem
 from .embeddings import Embedder, get_default_embedder
 from .models import Component, Episode, KeyFinding
 from .neo4j_conn import get_driver
-
-logger = logging.getLogger(__name__)
 
 _RETRIEVAL_QUERY = """
 WITH node AS e, score
@@ -72,21 +69,18 @@ class EpisodeRetriever:
         k: int = 3,
         fetch_multiplier: int = 10,
     ) -> list["ScoredEpisode"]:
-        try:
-            qvec = self._embedder.embed(query_text)
-            res = self._retriever.search(
-                query_vector=qvec,
-                top_k=max(k * fetch_multiplier, k),
-                query_params={
-                    "org_id": org_id,
-                    "team_node_id": team_node_id,
-                    "exclude_cid": exclude_correlation_id,
-                    "issue_type": issue_type,
-                },
-            )
-        except Exception as e:  # memory must never break the caller
-            logger.error("[MEMORY] retrieval failed: %s", e)
-            return []
+        """Raises when Neo4j fails: an outage must not look like "no past episodes"."""  # pragma: allowlist secret
+        qvec = self._embedder.embed(query_text)
+        res = self._retriever.search(
+            query_vector=qvec,
+            top_k=max(k * fetch_multiplier, k),
+            query_params={
+                "org_id": org_id,
+                "team_node_id": team_node_id,
+                "exclude_cid": exclude_correlation_id,
+                "issue_type": issue_type,
+            },
+        )
 
         out: list[ScoredEpisode] = []
         for item in res.items:
