@@ -145,7 +145,7 @@ share two secrets that no sandbox ever receives:
 
 | Secret | Used for |
 |--------|----------|
-| `INVESTIGATE_AUTH_TOKEN` | Callers → agent, and agent → router |
+| `INVESTIGATE_AUTH_TOKEN` | Callers → agent, and agent → router (32+ characters) |
 | `SANDBOX_TOKEN_SECRET` | Deriving a separate credential for each sandbox (32+ characters) |
 
 ```mermaid
@@ -153,13 +153,17 @@ sequenceDiagram
     participant A as server.py
     participant R as sandbox-router
     participant S as sandbox_server.py :8888
-    A->>R: Bearer INVESTIGATE_AUTH_TOKEN, X-Sandbox-ID
-    Note over R: check token, drop it, derive HMAC(namespace/sandbox)
+    A->>R: Bearer INVESTIGATE_AUTH_TOKEN, X-Sandbox-ID, X-Sandbox-UID
+    Note over R: check token, drop it, derive HMAC(namespace/sandbox/uid)
     R->>S: Bearer per-sandbox token
 ```
 
 A sandbox's own token opens that sandbox only. The router, the agent API and every
-other sandbox reject it with **403**.
+other sandbox reject it with **403**. Its Envoy sidecar listens on loopback only.
+
+Remote-cluster commands go through the router too, with a second token limited to the
+sandbox's org. The warm pool has extra requirements, including a newer image than
+`v1.2.8`: see "Warm pool" in `charts/opensre/README.md`.
 
 See `sandbox-router/README.md`, `k8s/sandbox-networkpolicy.yaml`, and
 `charts/opensre` values under `services.sandboxRouter`. For local router
@@ -168,6 +172,7 @@ router.
 
 **When configuration is missing:**
 
+- If `INVESTIGATE_AUTH_TOKEN` or `SANDBOX_TOKEN_SECRET` has fewer than 32 characters, both exit at startup.
 - Without `SANDBOX_TOKEN_SECRET`, the agent (`server.py`) and router exit at startup.
 - Without `INVESTIGATE_AUTH_TOKEN`, the router exits at startup and the agent API returns **503**.
 - `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV=1` lets the router start without <!-- pragma: allowlist secret -->

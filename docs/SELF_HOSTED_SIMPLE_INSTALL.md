@@ -30,7 +30,9 @@ For isolated sandboxes, use a custom values overlay: enable `services.agent.sand
 `services.sandboxRouter`, add `SANDBOX_TOKEN_SECRET` next to `INVESTIGATE_AUTH_TOKEN`
 (in `opensre-sre-agent-env` for this profile, or the JWT secret with External Secrets),
 and set `services.sandboxRouter.networkPolicy.enabled` only if your cluster supports
-NetworkPolicy. See `charts/opensre/README.md` (Sandbox mode).
+NetworkPolicy. Both secrets need 32+ characters. The `v1.2.8` images do **not** support
+sandbox mode or the warm pool; use a newer release. See `charts/opensre/README.md`
+(Sandbox mode).
 
 ## Quick install (generic)
 

@@ -207,12 +207,19 @@ provide two secrets, each from `openssl rand -hex 32`:
 
 Neither value is passed to a sandbox. Both are read from `opensre-jwt-secret` with
 External Secrets, or from `opensre-sre-agent-env` when `externalSecrets.enabled=false`.
-In that profile `JWT_SECRET` also belongs in `opensre-sre-agent-env`.
+In that profile `JWT_SECRET` also belongs in `opensre-sre-agent-env`. With External Secrets,
+`externalSecrets.contract.jwtSecret.enabled` must stay on; rendering fails otherwise. Both
+values need 32+ characters, or the agent and router exit at startup.
+
+Each directly created sandbox gets its own Secret (label `component=sandbox-credentials`)
+holding its Envoy config, with its JWT, and its tokens. The Sandbox owns it, so Kubernetes
+deletes it with the sandbox. The agent may create Secrets in the sandbox namespace but not
+read them.
 
 | Value | Purpose |
 |-------|---------|
 | `services.sandboxRouter.enabled` | Deploy `sandbox-router-svc` |
-| `services.sandboxRouter.networkPolicy.enabled` | Ingress policies: agent → router → sandboxes, across namespaces. Rendered only when the router is enabled. Set `false` if the cluster has no NetworkPolicy controller |
+| `services.sandboxRouter.networkPolicy.enabled` | Ingress policies: agent → router → sandboxes, across namespaces. Rendered only when the router is enabled. Set `false` if the cluster has no NetworkPolicy controller; per-sandbox credentials and the loopback-only Envoy sidecar still separate sandboxes |
 | `services.agent.sandbox.namespace` | Namespace for sandbox pods and the agent's sandbox Role (the release namespace if unset). Must already exist |
 | `externalSecrets.contract.jwtSecret.{investigateAuthTokenKey,sandboxTokenSecretKey}` | Secret keys with External Secrets |
 | `secrets.investigateAuth`, `secrets.sandboxToken` | Secret name and key without External Secrets |
@@ -227,18 +234,56 @@ helm template opensre charts/opensre \
   --set externalSecrets.enabled=true
 ```
 
+#### Warm pool
+
+`services.agent.warmPool.enabled` only configures the agent. The pool itself comes from
+`sre-agent/k8s/`: `envoy-warmpool-configmap.yaml`, `sandbox-template-warmpool.yaml` and
+`sandbox-warmpool.yaml`. Before applying them:
+
+- **Image:** replace `IMAGE_PLACEHOLDER` in the template with the image the agent runs. It
+  must be a release that contains `sandbox_tokens.py`. **`v1.2.8` and older do not**, so do
+  not enable the warm pool until a newer image is published.
+- **Secret:** create `opensre-jwt-secret` with the key `SANDBOX_TOKEN_SECRET` in the
+  **sandbox namespace**, with the same value the agent and router use. The chart and
+  External Secrets only create it in the release namespace. An init container uses it; the
+  container that runs investigations never sees it.
+- **Namespaces:** the manifests say `opensre-prod`. Change it to the sandbox namespace, and
+  in `CONFIG_SERVICE_URL` and the Envoy config to the release namespace.
+
+If a claimed pod's container restarts, it loses its credential. The agent then replaces the
+sandbox on the next message; that conversation's in-sandbox state is lost.
+
+#### Remote clusters (k8s-gateway)
+
+With `services.k8sGateway.enabled`, sandboxes reach the gateway through sandbox-router's
+`/gateway` routes. Each sandbox gets a token limited to its own org for 24 hours; the router
+checks it and adds `INTERNAL_SERVICE_SECRET`, which sandboxes never receive. The router's
+NetworkPolicy then also admits sandbox pods.
+
+The gateway itself is not built from this repository. The chart now passes it
+`INTERNAL_SERVICE_SECRET`; confirm that your gateway image checks `X-Internal-Service`
+against it.
+
 #### Upgrading to per-sandbox credentials (breaking for sandbox mode)
 
-1. Add `SANDBOX_TOKEN_SECRET` (and `INVESTIGATE_AUTH_TOKEN` if missing) to the secret
+1. Publish agent and sandbox-router images built from this version, and set
+   `services.agent.image`, `services.sandboxRouter.image` and the warm-pool template to them.
+   Older images do not work with this chart version in sandbox mode.
+2. Add `SANDBOX_TOKEN_SECRET` (and `INVESTIGATE_AUTH_TOKEN` if missing) to the secret
    store. With External Secrets, create `opensre/prod/sandbox_token_secret`, or your
    `sandboxTokenSecretRemoteRefKey`, **before** upgrading: a missing remote key stops the
    whole `opensre-jwt-secret` from syncing.
-2. Roll the agent, router and sandbox images together. Old and new versions reject each
-   other's credentials with 403.
-3. Delete sandboxes and warm-pool pods created by the old version; they cannot be
+3. If `INVESTIGATE_AUTH_TOKEN` has fewer than 32 characters, replace it on the agent, router
+   and all callers. In sandbox mode the agent and router now exit instead of warning.
+4. Roll the agent, router and sandbox images together. Old and new versions reject each
+   other's requests with 400 or 403.
+5. Delete sandboxes and warm-pool pods created by the old version; they cannot be
    reached after the upgrade.
-4. Raw-manifest users: re-apply `sandbox_router.yaml`, the warm-pool template and
-   `k8s/sandbox-networkpolicy.yaml`.
+6. Delete the old per-sandbox ConfigMaps, which contain JWTs:
+   `kubectl -n <sandbox namespace> delete configmap -l component=envoy-config`
+7. Raw-manifest users: re-apply `sandbox_router.yaml`, the warm-pool template and Envoy
+   ConfigMap, and `k8s/sandbox-networkpolicy.yaml`. The agent's Role needs `create` on
+   `secrets` in the sandbox namespace; it no longer needs access to `configmaps`.
 
 Self-hosted **simple mode** (`values.self-hosted-simple.yaml`) keeps
 `sandboxRouter.enabled: false` and `agent.sandbox.enabled: false` — no router or
