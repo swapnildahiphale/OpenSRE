@@ -10,11 +10,6 @@ import server_simple
 from fastapi import HTTPException
 
 
-class _Session:
-    client = None
-    session_id = None
-
-
 def test_each_session_gets_its_own_team_token(monkeypatch):
     monkeypatch.setenv("CONFIG_SERVICE_URL", "http://config:8080")
     monkeypatch.delenv("TEAM_TOKEN", raising=False)
@@ -25,13 +20,16 @@ def test_each_session_gets_its_own_team_token(monkeypatch):
         loaded.append(token)
         raise RuntimeError("no config")
 
-    async def start(thread_id, team_config, resume, env=None):
-        started[thread_id] = env["TEAM_TOKEN"]
+    async def start(thread_id, team_config, resume):
+        scope = server_simple._scope_by_thread[thread_id]
+        started[thread_id] = (scope.org_id, scope.team_token)
         if len(started) == 2:
             both_started.set()
         await asyncio.wait_for(both_started.wait(), 5)
         assert "TEAM_TOKEN" not in os.environ
-        return _Session()
+        # The shell gets a session token of its own, not the team token.
+        assert not {"token-a", "token-b"} & set(scope.cli_env().values())
+        raise RuntimeError("stop here")
 
     monkeypatch.setattr("config.load_team_config", load)
     monkeypatch.setattr(server_simple, "_start_interactive_session", start)
@@ -40,17 +38,15 @@ def test_each_session_gets_its_own_team_token(monkeypatch):
         tasks = []
         for thread in ("a", "b"):
             server_simple._team_token_by_thread[thread] = f"token-{thread}"
+            server_simple._team_identity_by_thread[thread] = (f"org-{thread}", "t1")
             server_simple._message_queues[thread] = asyncio.Queue()
             server_simple._response_queues[thread] = asyncio.Queue()
-            server_simple._message_queues[thread].put_nowait(None)
+            server_simple._message_queues[thread].put_nowait({"prompt": "hi"})
             tasks.append(server_simple.agent_background_task(thread))
         await asyncio.gather(*tasks)
 
-    try:
-        asyncio.run(run())
-    finally:
-        server_simple._team_token_by_thread.clear()
-    assert started == {"a": "token-a", "b": "token-b"}
+    asyncio.run(run())
+    assert started == {"a": ("org-a", "token-a"), "b": ("org-b", "token-b")}
     assert sorted(loaded) == ["token-a", "token-b"]
 
 
@@ -101,14 +97,6 @@ def test_callers_own_team_token_never_leaves_the_server(monkeypatch):
     }
     assert "<redacted>" in repr(events)
     assert token not in repr(events) + repr(saved)
-
-
-def test_session_env_reaches_the_cli_options():
-    from agent import InteractiveAgentSession
-
-    session = InteractiveAgentSession("t-env", env={"TEAM_TOKEN": "mine"})
-    session._build_options()
-    assert session.options.env["TEAM_TOKEN"] == "mine"
 
 
 @pytest.fixture()

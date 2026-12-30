@@ -1032,13 +1032,13 @@ class InteractiveAgentSession:
         thread_id: str,
         team_config=None,
         resume: str | None = None,
-        env: dict[str, str] | None = None,
+        scope=None,
     ):
         self.thread_id = thread_id
+        # SessionScope in simple mode. None in a sandbox, which is isolated itself.
+        self.scope = scope
         self.team_config = team_config
         self.resume = resume
-        # For this session's CLI and shell only, on top of the server's environment.
-        self.env = env or {}
         # Captured from init SystemMessage (and ResultMessage as backup).
         self.session_id: str | None = None
 
@@ -1152,8 +1152,12 @@ class InteractiveAgentSession:
             cwd = "/app"
         else:
             # Simple mode - use per-thread workspace for multi-turn conversations
-            thread_workspace = f"/tmp/sessions/{self.thread_id}"
-            os.makedirs(thread_workspace, exist_ok=True)
+            if scope is not None:
+                thread_workspace = str(scope.workspace)
+                os.makedirs(scope.claude_config_dir, mode=0o700, exist_ok=True)  # pragma: allowlist secret
+            else:
+                thread_workspace = f"/tmp/sessions/{self.thread_id}"
+            os.makedirs(thread_workspace, mode=0o700, exist_ok=True)  # pragma: allowlist secret
 
             # Copy .claude/ skills to thread workspace if it doesn't exist yet
             import shutil
@@ -1287,7 +1291,6 @@ class InteractiveAgentSession:
 
         options_kwargs = dict(
             cwd=self._cwd,
-            env=self.env,
             allowed_tools=allowed_tools,
             permission_mode="acceptEdits",
             can_use_tool=self._can_use_tool_handler,
@@ -1311,6 +1314,11 @@ class InteractiveAgentSession:
             # as --resume (empty string and None both mean "no prior session").
             **({"resume": self.resume} if self.resume else {}),
         )
+        if self.scope is not None:
+            from session_scope import cli_wrapper
+
+            options_kwargs["cli_path"] = str(cli_wrapper())
+            options_kwargs["env"] = self.scope.cli_env()
 
         # Apply execution limits and model selection from root agent config
         if root_config:

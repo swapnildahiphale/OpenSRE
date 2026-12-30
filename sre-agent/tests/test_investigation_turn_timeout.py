@@ -4,14 +4,18 @@ import asyncio
 from unittest.mock import MagicMock
 
 import pytest
-
 import server_simple
 
 
 class _StubSession:
-    is_running = 0
+    is_running = False
     session_id = "sess-timeout"
     _was_interrupted = False
+    client = object()
+    stopped = False
+
+    async def cleanup(self):
+        self.stopped = True  # pragma: allowlist secret
 
     async def execute(self, prompt, images=None):
         await asyncio.sleep(10)
@@ -31,8 +35,11 @@ def test_turn_timeout_finalizes_run_and_emits_error(monkeypatch):
     def fake_finalize(**kwargs):
         finalized.update(kwargs)
 
-    async def fake_start(thread_id, team_config, resume, env=None):
-        return _StubSession()
+    sessions = []
+
+    async def fake_start(thread_id, team_config, resume):
+        sessions.append((_StubSession(), resume))
+        return sessions[-1][0]
 
     monkeypatch.setattr(server_simple, "finalize_investigation", fake_finalize)
     monkeypatch.setattr(server_simple, "_start_interactive_session", fake_start)
@@ -51,11 +58,12 @@ def test_turn_timeout_finalizes_run_and_emits_error(monkeypatch):
         server_simple._response_queues[thread_id] = resp_q
         server_simple._run_id_by_thread[thread_id] = "run-tmo"
         bg = asyncio.create_task(server_simple.agent_background_task(thread_id))
-        await msg_q.put({"prompt": "slow", "original_prompt": "slow"})
-        await asyncio.wait_for(bg, timeout=10)
+        for _ in range(2):
+            await msg_q.put({"prompt": "slow", "original_prompt": "slow"})
+            while (event := await asyncio.wait_for(resp_q.get(), timeout=10)) is not None:
+                events.append(event)
         await msg_q.put(None)
-        while not resp_q.empty():
-            events.append(resp_q.get_nowait())
+        await asyncio.wait_for(bg, timeout=10)
 
     asyncio.run(run_bg())
 
@@ -66,3 +74,7 @@ def test_turn_timeout_finalizes_run_and_emits_error(monkeypatch):
     ]
     assert error_events
     assert error_events[0]["data"].get("message")
+
+    # The hung session is stopped, and the next message resumes it in a new one.
+    assert [resume for _, resume in sessions] == [None, "sess-timeout"]
+    assert all(session.stopped for session, _ in sessions)

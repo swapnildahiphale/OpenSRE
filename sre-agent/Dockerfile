@@ -64,7 +64,10 @@ RUN uv pip install --system --no-cache-dir .
 # Copy all application source
 COPY agent.py server.py server_simple.py internal_http.py runtime_secrets.py simple_mode_auth.py config.py events.py auth.py \
      report.py sandbox_manager.py sandbox_server.py service_auth.py sandbox_tokens.py message_queue.py \
-     investigation_lifecycle.py team_context.py tool_output_sanitize.py ./
+     investigation_lifecycle.py team_context.py tool_output_sanitize.py \
+     session_scope.py session_api.py session_client.py attachment_urls.py ./
+# Holds the server's environment for a moment, so the agent user must not own it.
+COPY --chmod=0755 agent_cli.py /opt/opensre/agent_cli.py
 COPY memory/ memory/
 COPY tools/ tools/
 COPY .claude/ .claude/

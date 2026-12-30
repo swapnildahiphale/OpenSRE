@@ -22,7 +22,18 @@ _SRE_AGENT_ROOT = _find_sre_agent_root()
 if str(_SRE_AGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(_SRE_AGENT_ROOT))
 
-from tools.neo4j_semantic_layer import KubernetesGraphTools  # noqa: E402
+from session_client import call_session, in_session  # noqa: E402
+
+
+def _service_information(service: str) -> dict:  # pragma: allowlist secret
+    if in_session():
+        return call_session("POST", "/graph/service", {"service": service})
+    from tools.neo4j_semantic_layer import KubernetesGraphTools  # pragma: allowlist secret
+
+    tools = KubernetesGraphTools()
+    if not tools.driver:
+        return {"error": "Neo4j unavailable"}  # pragma: allowlist secret
+    return tools.get_service_information(service)  # pragma: allowlist secret
 
 
 def _format_result(service: str, info: dict) -> dict:
@@ -51,11 +62,7 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        tools = KubernetesGraphTools()
-        if not tools.driver:
-            print(json.dumps({"success": False, "error": "Neo4j unavailable"}))
-            return
-        info = tools.get_service_information(args.service)
+        info = _service_information(args.service)  # pragma: allowlist secret
         if info.get("error"):
             print(json.dumps({"success": False, "error": info["error"]}))
             return

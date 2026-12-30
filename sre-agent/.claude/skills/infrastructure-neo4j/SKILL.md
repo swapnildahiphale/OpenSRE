@@ -53,11 +53,11 @@ On failure, `success` is `false` and `error` describes the problem. Failures are
 2. **Blast radius** — check `upstream_dependents` and `affected_services` when assessing impact.
 3. **Root cause correlation** — shared upstream dependencies across multiple affected services suggest a common cause.
 
-## Advanced (direct CLI)
-
-For K8s status or custom Cypher when the script is insufficient:
+## More lookups
 
 ```bash
-python tools/neo4j_semantic_layer.py --action k8s-status --service <name>
-python tools/neo4j_semantic_layer.py --action cypher --query "MATCH (s:Service) RETURN s.name LIMIT 10"
+python .claude/skills/infrastructure-neo4j/scripts/get_k8s_status.py <service-name>  # pragma: allowlist secret
+python .claude/skills/infrastructure-neo4j/scripts/query_relationships.py <service-name>  # pragma: allowlist secret
 ```
+
+Free-form Cypher is not available: the database credentials stay in the agent server.

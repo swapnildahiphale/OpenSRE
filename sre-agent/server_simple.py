@@ -17,37 +17,53 @@ Usage:
     python server_simple.py
 """
 
+import asyncio
 import datetime
+import functools
 import logging
 import os
 import secrets
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import httpx
 import investigation_lifecycle as _il
+import session_api
 import simple_mode_auth as sma
+from attachment_urls import validate_download_url
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from internal_http import internal_service_headers, mint_team_token
 from memory.neo4j_conn import NEO4J_DATABASE, get_driver
 from memory.retrieval import EpisodeRetriever
 from memory.store import EpisodeStore
+from neo4j.exceptions import DriverError, Neo4jError  # pragma: allowlist secret
 from pydantic import BaseModel
 from report import clean_and_extract
 from runtime_secrets import (
     describe_unusable_secret,
     get_secret,
     redact,
-    register_session_secret,
     seal_platform_secrets,
+)
+from session_scope import (
+    SESSION_API_PREFIX,
+    THREAD_ID_RULE,
+    SessionScope,
+    close_session,
+    is_valid_thread_id,
+    log_withheld_credentials,
+    open_session,
+    workspace_path,
 )
 from tool_output_sanitize import sanitize_tool_end_payload
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(level=20)  # pragma: allowlist secret
+logging.basicConfig(level=logging.INFO)  # pragma: allowlist secret
 
 load_dotenv()
 
@@ -62,24 +78,15 @@ else:
         describe_unusable_secret("INVESTIGATE_AUTH_TOKEN"),
     )
 
-_DEFAULT_SESSIONS_ROOT = "/tmp/sessions"
 RUN_ID_FILENAME = ".opensre_agent_run_id"
 
 
-def write_thread_run_id(
-    thread_id: str,
-    run_id: str,
-    *,
-    sessions_root: str = _DEFAULT_SESSIONS_ROOT,
-) -> None:
-    """Persist this turn's run_id for skill scripts (cwd = thread workspace)."""
-    tid = (thread_id or "").strip()
-    rid = (run_id or "").strip()
-    if not tid or not rid:
+def write_thread_run_id(workspace: Path, run_id: str) -> None:
+    """Persist this turn's run_id for skill scripts (cwd = the workspace)."""
+    if not run_id:
         return
-    folder = Path(sessions_root) / tid
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / RUN_ID_FILENAME).write_text(rid, encoding="utf-8")
+    workspace.mkdir(parents=True, exist_ok=True)  # pragma: allowlist secret
+    (workspace / RUN_ID_FILENAME).write_text(run_id, encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -160,19 +167,9 @@ os.environ.setdefault("CLAUDE_CONFIG_DIR", "/data/agent-sessions")
 # Agent run persistence helpers (best-effort; never raise)
 # ---------------------------------------------------------------------------
 
-from internal_http import internal_service_headers, mint_team_token
-
 _CONFIG_SERVICE_URL = os.getenv("CONFIG_SERVICE_URL", "http://config-service:8080")
 _ORG_ID = os.getenv("OPENSRE_TENANT_ID", "local")
 _TEAM_NODE_ID = os.getenv("OPENSRE_TEAM_ID", "default")
-
-
-def _resolve_team_identity(token: str) -> tuple[str, str]:
-    """Resolve org_id and team_node_id from config-service auth/me; env fallback on failure."""
-    data = _fetch_auth_me(token)
-    org_id = (data.get("org_id") or "").strip() or _ORG_ID
-    team_node_id = (data.get("team_node_id") or "").strip() or _TEAM_NODE_ID
-    return org_id, team_node_id
 
 
 def _thread_tenancy(thread_id: str) -> tuple[str, str]:
@@ -193,24 +190,87 @@ def _tenancy_from_request(request: Request) -> tuple[str, str]:
     return ctx.org_id, ctx.team_node_id
 
 
+def _require_valid_thread_id(thread_id: str) -> None:
+    if not is_valid_thread_id(thread_id):
+        raise HTTPException(status_code=400, detail=THREAD_ID_RULE)
+
+
 def _require_thread_access(thread_id: str, request: Request) -> sma.CallerAuth:
     """Ensure the caller may access this thread_id."""
     caller = _caller_auth(request)
-    tid = (thread_id or "").strip()
-    if not tid:
-        raise HTTPException(status_code=400, detail="thread_id is required")
+    _require_valid_thread_id(thread_id)
 
-    if tid in _team_identity_by_thread:
-        org, team = _team_identity_by_thread[tid]
+    if thread_id in _team_identity_by_thread:
+        org, team = _team_identity_by_thread[thread_id]
         sma.assert_same_team(caller, org, team)
         return caller
 
-    if tid in _background_tasks or tid in _active_sessions:
+    if thread_id in _background_tasks or thread_id in _active_sessions:
         raise HTTPException(
             status_code=403,
             detail="Thread belongs to another team",
         )
     return caller
+
+
+def _config_service_unavailable(action: str) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail=f"Cannot {action}: config-service is unavailable",
+        headers={"Retry-After": "5"},
+    )
+
+
+def _claim_thread(thread_id: str, org_id: str, team_node_id: str) -> None:
+    """Record the owner of a thread, which outlives this process. 403 if taken."""
+    try:
+        resp = httpx.post(
+            f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-threads/claim",
+            json={
+                "thread_id": thread_id,
+                "org_id": org_id,
+                "team_node_id": team_node_id,
+            },
+            headers=internal_service_headers(),
+            timeout=5.0,
+        )
+    except (httpx.HTTPError, RuntimeError) as e:
+        logger.error("[AUTH] claim of thread %s failed: %s", thread_id, e)
+        raise _config_service_unavailable("verify the thread's owner") from e
+    if resp.status_code == 409:
+        raise HTTPException(status_code=403, detail="Thread belongs to another team")
+    if not resp.is_success:
+        logger.error(
+            "[AUTH] claim of thread %s returned HTTP %s", thread_id, resp.status_code
+        )
+        raise _config_service_unavailable("verify the thread's owner")
+
+
+def _require_own_sdk_session(
+    thread_id: str, org_id: str, team_node_id: str, sdk_session_id: str
+) -> None:
+    """403 unless this team's thread produced ``sdk_session_id``."""
+    try:
+        resp = httpx.get(
+            f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/has-sdk-session",
+            params={
+                "correlation_id": thread_id,
+                "org_id": org_id,
+                "team_node_id": team_node_id,
+                "sdk_session_id": sdk_session_id,
+            },
+            headers=internal_service_headers(),
+            timeout=5.0,
+        )
+        resp.raise_for_status()
+        owned = resp.json().get("exists") is True  # pragma: allowlist secret
+    except (httpx.HTTPError, RuntimeError, ValueError) as e:
+        logger.error("[AUTH] lookup of the SDK session failed: %s", e)
+        raise _config_service_unavailable("verify resume_session_id") from e
+    if not owned:
+        raise HTTPException(
+            status_code=403, detail="resume_session_id does not belong to this thread"
+        )
 
 
 def _normalize_trigger_source(value: Optional[str]) -> str:
@@ -230,31 +290,6 @@ def _normalize_trigger_actor(value: Optional[str]) -> Optional[str]:
     if not stripped:
         return None
     return stripped[:_TRIGGER_ACTOR_MAX]
-
-
-def _fetch_auth_me(token: str) -> dict:
-    """GET /auth/me as a dict. Empty dict on failure (do not raise)."""
-    try:
-        resp = httpx.get(
-            f"{_CONFIG_SERVICE_URL}/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=5.0,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        return data if isinstance(data, dict) else {}
-    except Exception as e:
-        logger.warning("[AUTH] fetch_auth_me failed: %s", e)
-        return {}
-
-
-def _actor_from_auth_me(data: dict) -> Optional[str]:
-    """Web SSO actor: display name if present, else email. Token-paste → None."""
-    if not isinstance(data, dict):
-        return None
-    return _normalize_trigger_actor(data.get("name")) or _normalize_trigger_actor(
-        data.get("email")
-    )
 
 
 def _create_agent_run(
@@ -528,16 +563,14 @@ def _lookup_latest_sdk_session_id(thread_id: str) -> Optional[str]:
 
 
 async def _start_interactive_session(
-    thread_id: str,
-    team_config,
-    resume: Optional[str],
-    env: Optional[Dict[str, str]] = None,
+    thread_id: str, team_config, resume: Optional[str]
 ):
     """Start a session; if resume fails (missing JSONL), start without resume."""
     from agent import InteractiveAgentSession
 
+    scope = _scope_by_thread.get(thread_id)
     session = InteractiveAgentSession(
-        thread_id=thread_id, team_config=team_config, resume=resume, env=env
+        thread_id=thread_id, team_config=team_config, resume=resume, scope=scope
     )
     try:
         await session.start()
@@ -556,7 +589,7 @@ async def _start_interactive_session(
         except Exception:
             pass
         session = InteractiveAgentSession(
-            thread_id=thread_id, team_config=team_config, resume=None, env=env
+            thread_id=thread_id, team_config=team_config, resume=None, scope=scope
         )
         await session.start()
         return session
@@ -567,14 +600,15 @@ async def _start_interactive_session(
 _file_download_tokens: Dict[str, dict] = {}
 _FILE_TOKEN_TTL_SECONDS = 3600  # 1 hour
 
-import asyncio
-
 # Thread ID -> background task mapping
 _SHUTDOWN_INTERRUPT_SECONDS = 5.0
+_SESSION_STOP_SECONDS = 15.0
 _background_tasks: Dict[str, asyncio.Task] = {}
 _message_queues: Dict[str, asyncio.Queue] = {}  # Queue for sending prompts
 _response_queues: Dict[str, asyncio.Queue] = {}  # Queue for receiving events
-# Per-thread team token from Authorization header (multi-user pilot)
+# What the session of a running thread may use (workspace, environment, tokens)
+_scope_by_thread: Dict[str, SessionScope] = {}
+# Per-thread team token from Authorization header
 _team_token_by_thread: Dict[str, str] = {}
 # Per-thread resolved org/team from auth/me (agent runs + episode finalize)
 _team_identity_by_thread: Dict[str, tuple[str, str]] = {}
@@ -598,58 +632,79 @@ app = FastAPI(
 
 _investigate_rate_limiter = sma.build_investigate_rate_limiter()
 _memory_search_rate_limiter = sma.build_memory_search_rate_limiter()
+_message_rate_limiter = sma.build_message_rate_limiter()
+_investigation_slots = sma.build_investigation_slots()
+# A slot of a request that was accepted but whose turn has not started yet.
+_PENDING_SLOT_SECONDS = 120.0
+
+# Separate threads, so slow token checks cannot starve the other blocking calls.
+_auth_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="auth")
+
+app.include_router(session_api.router)
+
+
+@app.exception_handler(Neo4jError)  # pragma: allowlist secret
+@app.exception_handler(DriverError)
+@app.exception_handler(httpx.HTTPError)
+async def _dependency_unavailable(request: Request, exc: Exception) -> JSONResponse:
+    dependency = "config-service" if isinstance(exc, httpx.HTTPError) else "Neo4j"  # pragma: allowlist secret
+    logger.error("%s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": f"{dependency} is unavailable"},
+        headers={"Retry-After": "5"},
+    )
+
+
+def _rate_limiter_for(method: str, path: str) -> Optional[sma.SlidingWindowRateLimiter]:
+    if method != "POST":
+        return None
+    if path == "/investigate":
+        return _investigate_rate_limiter
+    if path == "/memory/search" or path.endswith("/reextract"):
+        return _memory_search_rate_limiter
+    if path == "/answer" or path.endswith("/queue-message"):
+        return _message_rate_limiter
+    return None
 
 
 @app.middleware("http")
 async def _simple_mode_auth_middleware(request: Request, call_next):
     path = request.url.path
-    if path == "/health" or path.startswith("/proxy/files/"):
+    # /session/ has its own check: a token of a running session, from this host.
+    if path == "/health" or path.startswith(
+        ("/proxy/files/", f"{SESSION_API_PREFIX}/")
+    ):
         return await call_next(request)
 
     try:
-        ctx = sma.authenticate_request(
-            request,
-            config_service_url=_CONFIG_SERVICE_URL,
-            fallback_org_id=_ORG_ID,
-            fallback_team_id=_TEAM_NODE_ID,
+        ctx = await asyncio.get_running_loop().run_in_executor(
+            _auth_executor,
+            functools.partial(
+                sma.authenticate_request,
+                request,
+                config_service_url=_CONFIG_SERVICE_URL,
+                fallback_org_id=_ORG_ID,
+                fallback_team_id=_TEAM_NODE_ID,
+            ),
         )
-        if path == "/investigate" and request.method == "POST":
-            _investigate_rate_limiter.check(ctx.rate_limit_key)
-        elif path == "/memory/search" and request.method == "POST":
-            _memory_search_rate_limiter.check(ctx.rate_limit_key)
+        limiter = _rate_limiter_for(request.method, path)
+        if limiter is not None:
+            limiter.check(ctx.rate_limit_key)
     except HTTPException as exc:
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.detail},
+            headers=exc.headers,
         )
 
     request.state.caller_auth = ctx
     return await call_next(request)
-# ---------------------------------------------------------------------------
-# ⚠️  DoS / hardening note (follow-up: issue #36)
-#
-# This server intentionally omits network-level protections that are the
-# responsibility of the reverse proxy / ingress in any production-adjacent
-# deployment:
-#
-#   • Rate limiting   — add per-IP limits at nginx/Caddy/AWS ALB/WAF in front
-#                       of this service.  The /investigate endpoint in particular
-#                       triggers expensive LLM completions and should be throttled
-#                       aggressively (e.g. nginx limit_req_zone, Caddy rate_limit).
-#
-#   • Request body caps — set client_max_body_size (nginx) or equivalent at the
-#                         proxy; no cap is enforced here.
-#
-#   • Concurrency limits — Uvicorn worker count and max-connections should be
-#                          tuned at the proxy/process level; asyncio tasks are
-#                          currently unbounded.
-#
-#   • TLS              — simple-mode serves cleartext HTTP and is designed for
-#                        localhost use only.  Terminate TLS at the ingress.
-#
-# See SECURITY.md §"Simple-Mode / Local-Dev Security Posture" and
-# §"Hardening Checklist" for guidance before exposing this service on a network.
-# ---------------------------------------------------------------------------
+
+
+# This process limits requests and concurrent investigations per team, and failed
+# sign-ins per client address. The reverse proxy still has to provide TLS, a request
+# body limit and per-IP limits. See SECURITY.md before exposing this service.
 
 
 @app.on_event("startup")
@@ -658,6 +713,7 @@ async def _bootstrap_memory_schema():
         if not get_secret(name):
             logger.error("%s; calls that need it fail", describe_unusable_secret(name))
     seal_platform_secrets()
+    log_withheld_credentials()
     try:
         _il.ensure_memory_schema()
     except Exception as e:
@@ -707,6 +763,7 @@ async def _finalize_on_shutdown():
             )
         except Exception as e:
             logger.warning("[SHUTDOWN] wait for background tasks failed: %s", e)
+    await session_api.close_llm_client()
 
 
 class ImageData(BaseModel):
@@ -785,19 +842,6 @@ async def thread_active(thread_id: str, http_request: Request):
     }
 
 
-def _extract_team_token(request: Request) -> Optional[str]:
-    """Parse per-request team token from Authorization or X-OpenSRE-Team-Token."""
-    auth = request.headers.get("Authorization", "")
-    if auth.lower().startswith("bearer "):
-        token = auth[7:].strip()
-        if token:
-            return token
-    header_token = request.headers.get("X-OpenSRE-Team-Token")
-    if header_token:
-        return header_token.strip() or None
-    return None
-
-
 async def _ensure_background_task(
     thread_id: str,
     resume_session_id: Optional[str] = None,
@@ -806,7 +850,11 @@ async def _ensure_background_task(
     if thread_id in _background_tasks:
         return
     if not resume_session_id:
-        resume_session_id = _lookup_latest_sdk_session_id(thread_id)
+        resume_session_id = await asyncio.to_thread(
+            _lookup_latest_sdk_session_id, thread_id
+        )
+        if thread_id in _background_tasks:
+            return
     logger.info(f"Creating background task for thread {thread_id}")
     _message_queues[thread_id] = asyncio.Queue()
     _response_queues[thread_id] = asyncio.Queue()
@@ -874,6 +922,45 @@ async def proxy_file(token: str, request: Request):
     )
 
 
+async def _open_scope(thread_id: str) -> SessionScope:
+    org_id, team_node_id = _thread_tenancy(thread_id)
+    team_token = _team_token_by_thread.get(thread_id)
+    if not team_token:
+        # Service-token caller: the service token is not a team credential.
+        try:
+            team_token = await asyncio.to_thread(mint_team_token, org_id, team_node_id)
+        except Exception as e:
+            logger.error("[BG] No team token for thread %s: %s", thread_id, e)
+    return open_session(SessionScope(org_id, team_node_id, thread_id, team_token))
+
+
+async def _load_team_config(team_token: Optional[str]):
+    """The team's config, or None: the investigation then runs with the defaults."""  # pragma: allowlist secret
+    if not os.getenv("CONFIG_SERVICE_URL") or not team_token:
+        return None
+    try:
+        from config import load_team_config
+
+        team_config = await asyncio.to_thread(load_team_config, team_token)
+    except Exception as e:
+        logger.warning(f"[BG] Failed to load team config (continuing without): {e}")
+        return None
+    logger.info(  # pragma: allowlist secret
+        f"[BG] Loaded team config: {len(team_config.agents)} agents, "
+        f"{sum(len(s.content) for s in (team_config.team_context or []))} chars team context"
+    )
+    return team_config
+
+
+async def _stop_session(session) -> None:
+    """End the CLI process. Runs in the task that started it, as the SDK requires."""
+    try:
+        async with asyncio.timeout(_SESSION_STOP_SECONDS):
+            await session.cleanup()
+    except Exception as e:
+        logger.error("[BG] could not stop the session cleanly: %r", e)
+
+
 async def agent_background_task(
     thread_id: str, resume_session_id: Optional[str] = None
 ):
@@ -886,43 +973,16 @@ async def agent_background_task(
 
     logger.info(f"[BG] Starting background agent task for thread {thread_id}")
 
-    # Passed to this session only. os.environ is shared by every running session.
-    thread_token = _team_token_by_thread.get(thread_id)
-    if not thread_token:
-        # Service-token caller: the service token is not a team credential.
-        try:
-            thread_token = await asyncio.to_thread(
-                mint_team_token, *_thread_tenancy(thread_id)
-            )
-        except Exception as e:
-            logger.error("[BG] No team token for thread %s: %s", thread_id, e)
-    if thread_token:
-        register_session_secret(thread_token)
-
-    # Optionally load team config from config-service
-    team_config = None
-    if thread_token and os.getenv("CONFIG_SERVICE_URL"):
-        try:
-            from config import load_team_config
-
-            team_config = await asyncio.to_thread(load_team_config, thread_token)
-            logger.info(
-                f"[BG] Loaded team config: {len(team_config.agents)} agents, "
-                f"{sum(len(s.content) for s in (team_config.team_context or []))} chars team context"
-            )
-        except Exception as e:
-            logger.warning(f"[BG] Failed to load team config (continuing without): {e}")
-
-    session = await _start_interactive_session(
-        thread_id, team_config, resume_session_id, env={"TEAM_TOKEN": thread_token or ""}
-    )
-    logger.info(f"[BG] Session started for thread {thread_id}")
-    _active_sessions[thread_id] = session
-
     message_queue = _message_queues[thread_id]
     response_queue = _response_queues[thread_id]
+    session = None
+    scope = None
 
     try:
+        scope = await _open_scope(thread_id)
+        _scope_by_thread[thread_id] = scope
+        team_config = await _load_team_config(scope.team_token)
+
         while True:
             # Wait for next message
             logger.info(f"[BG] Waiting for message on thread {thread_id}")
@@ -941,6 +1001,23 @@ async def agent_background_task(
             if images:
                 logger.info(f"[BG] Including {len(images)} image(s) in message")
 
+            agent_turn_limit = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
+            turn_grace = int(os.getenv("AGENT_TURN_TIMEOUT_GRACE_SECONDS", "30"))
+            turn_timeout = agent_turn_limit + turn_grace
+            _investigation_slots.hold(
+                thread_id,
+                sma.team_key(scope.org_id, scope.team_node_id),
+                turn_timeout + _PENDING_SLOT_SECONDS,
+            )
+
+            # First message, or the previous turn hung and its session was stopped.
+            if session is None:
+                session = await _start_interactive_session(
+                    thread_id, team_config, resume_session_id
+                )
+                logger.info(f"[BG] Session started for thread {thread_id}")  # pragma: allowlist secret
+                _active_sessions[thread_id] = session
+
             # Best-effort: create agent run record in config-service
             _agent_name = "sre-agent"
             try:
@@ -951,13 +1028,16 @@ async def agent_background_task(
                     _agent_name = _ra.name
             except Exception:
                 _agent_name = "sre-agent"
-            _finalize_running_rows_for_thread(thread_id)
-            _rid = _create_agent_run(
-                thread_id=thread_id, prompt=original_prompt, agent_name=_agent_name
+            await asyncio.to_thread(_finalize_running_rows_for_thread, thread_id)
+            _rid = await asyncio.to_thread(
+                _create_agent_run,
+                thread_id=thread_id,
+                prompt=original_prompt,
+                agent_name=_agent_name,
             )
             if _rid:
                 _run_id_by_thread[thread_id] = _rid
-                write_thread_run_id(thread_id, _rid)
+                write_thread_run_id(scope.workspace, _rid)
                 # Stamp the OpenSRE URL hex onto this turn's Langfuse metadata
                 # so cost traces can be pasted onto /team/agent-runs/{id}.
                 observability_update_metadata(thread_id, agent_run_id=_rid)
@@ -988,165 +1068,152 @@ async def agent_background_task(
             persisted_tool_call_count = 0
 
             event_count = 0
-            agent_turn_limit = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
-            turn_grace = int(os.getenv("AGENT_TURN_TIMEOUT_GRACE_SECONDS", "30"))
-            turn_timeout = agent_turn_limit + turn_grace
-            turn_timed_out = False
-            turn_finished = asyncio.Event()
+            # execute() has its own limit; this one also ends a turn that hangs there.
+            turn_deadline = asyncio.timeout(turn_timeout)
+            try:
+                async with turn_deadline:
+                    async for event in session.execute(prompt, images=images):
+                        event_count += 1
+                        event_type = event.type
+                        data = redact(event.data) if isinstance(event.data, dict) else {}
 
-            async def _turn_backstop() -> None:
-                nonlocal turn_timed_out
-                await asyncio.sleep(turn_timeout)
-                if turn_finished.is_set():
-                    return
-                if _run_id_by_thread.get(thread_id) != _rid or not _rid:
-                    return
+                        _collect_tool_call(run_tool_calls, {"type": event_type, "data": data})
+
+                        if event_type == "thought":
+                            text = (data.get("text") or "").strip()
+                            if text and text != "(no content)":
+                                agent_info = _agent_for(  # pragma: allowlist secret
+                                    task_agents, root_agent, data.get("parent_tool_use_id")
+                                )
+                                thought_buffer.append(
+                                    {
+                                        "text": text,
+                                        "ts": datetime.datetime.now(
+                                            datetime.timezone.utc
+                                        ).isoformat(),
+                                        "seq": seq,
+                                        "agent": agent_info["agent_type"],  # pragma: allowlist secret
+                                        "depth": agent_info["depth"],  # pragma: allowlist secret
+                                        "agentId": agent_info["invocation_id"],  # pragma: allowlist secret
+                                        "parentAgentId": agent_info["parent_invocation_id"],  # pragma: allowlist secret
+                                    }
+                                )
+                                seq += 1
+                                if _rid:
+                                    await asyncio.to_thread(
+                                    _flush_thoughts, _rid, thought_buffer
+                                )
+                                    thought_buffer = []
+
+                        elif event_type == "tool_start":
+                            tuid = data.get("tool_use_id") or f"tool-{seq}"
+                            if data.get("name") in ("Task", "Agent") and data.get(
+                                "subagent_type"
+                            ):
+                                # The dispatching call's own attribution (data["depth"]/["agent_id"])
+                                # tells us the NEW subagent's depth (+1) and parent invocation id.
+                                # invocation_id for the new subagent is this Task/Agent call's own
+                                # tool_use_id (tuid) — stable, matches agent.py's registry (Task 1).
+                                task_agents[tuid] = {
+                                    "agent_type": data["subagent_type"],
+                                    "depth": data.get("depth", 0) + 1,
+                                    "invocation_id": tuid,
+                                    "parent_invocation_id": data.get("agent_id"),
+                                }
+                            tool_started[tuid] = {
+                                "seq": seq,
+                                "t": time.time(),
+                                "input": data.get("input"),
+                                "name": data.get("name"),
+                            }
+                            seq += 1
+
+                        elif event_type == "tool_end" and _rid:
+                            tuid = data.get("tool_use_id")
+                            started = tool_started.pop(tuid, None) if tuid else None
+                            await asyncio.to_thread(
+                                _persist_tool_call,
+                                _rid,
+                                _tool_call_record(
+                                    data, started, root_agent, task_agents, seq
+                                ),
+                            )
+                            persisted_tool_call_count += 1
+
+                        elif event_type == "sdk_session" and _rid:
+                            sid = data.get("session_id")
+                            if sid:
+                                await asyncio.to_thread(
+                                    _persist_sdk_session_id, _rid, sid
+                                )
+
+                        if event_type == "result":
+                            run_result_text = data.get("text", "")
+                            run_success = data.get("success", True)  # pragma: allowlist secret
+                            if getattr(session, "_was_interrupted", False):
+                                run_status = "interrupted"
+                                data = {
+                                    **data,
+                                    "subtype": "interrupted",
+                                    "success": True,  # pragma: allowlist secret
+                                    "text": run_result_text
+                                    or "Task interrupted. Send a new message to continue.",
+                                }
+                            elif data.get("subtype") == "interrupted":
+                                run_status = "interrupted"
+
+                        elif event_type == "error":
+                            msg = (data.get("message") or "").strip()
+                            run_success = False
+                            run_error_message = msg or "Investigation failed"
+                            if "time limit" in msg.lower():
+                                run_status = "timeout"
+
+                        await response_queue.put({"event": event_type, "data": data})
+            except TimeoutError:
+                if not turn_deadline.expired():
+                    raise
+
+            sdk_session_id = session.session_id
+            if turn_deadline.expired():
                 from agent import format_investigation_timeout_message
 
-                turn_timed_out = True
-                timeout_message = format_investigation_timeout_message(
-                    max(1, agent_turn_limit)
-                )
                 logger.error(
                     "[BG] Investigation turn timed out for thread %s after %ss",
                     thread_id,
                     turn_timeout,
                 )
+                run_success = False
+                run_status = "timeout"
+                run_error_message = format_investigation_timeout_message(
+                    max(1, agent_turn_limit)
+                )
                 await response_queue.put(
-                    {"event": "error", "data": {"message": timeout_message}}
+                    {"event": "error", "data": {"message": run_error_message}}
                 )
-                run_duration = time.time() - run_start
-                finalize_investigation(
-                    thread_id=thread_id,
-                    prompt=prompt,
-                    result_text=run_result_text,
-                    success=False,
-                    tool_calls=run_tool_calls,
-                    duration_seconds=run_duration,
-                    sdk_session_id=session.session_id,
-                    tool_calls_count=persisted_tool_call_count,
-                    run_status="timeout",
-                    error_message=timeout_message,
-                )
-                turn_finished.set()
-
-            backstop_task = asyncio.create_task(_turn_backstop())
-            async for event in session.execute(prompt, images=images):
-                event_count += 1
-                event_type = event.type
-                data = redact(event.data) if isinstance(event.data, dict) else {}
-
-                _collect_tool_call(run_tool_calls, {"type": event_type, "data": data})
-
-                if event_type == "thought":
-                    text = (data.get("text") or "").strip()
-                    if text and text != "(no content)":
-                        agent_info = _agent_for(
-                            task_agents, root_agent, data.get("parent_tool_use_id")
-                        )
-                        thought_buffer.append(
-                            {
-                                "text": text,
-                                "ts": datetime.datetime.now(
-                                    datetime.timezone.utc
-                                ).isoformat(),
-                                "seq": seq,
-                                "agent": agent_info["agent_type"],
-                                "depth": agent_info["depth"],
-                                "agentId": agent_info["invocation_id"],
-                                "parentAgentId": agent_info["parent_invocation_id"],
-                            }
-                        )
-                        seq += 1
-                        if _rid:
-                            _flush_thoughts(_rid, thought_buffer)
-                            thought_buffer = []
-
-                elif event_type == "tool_start":
-                    tuid = data.get("tool_use_id") or f"tool-{seq}"
-                    if data.get("name") in ("Task", "Agent") and data.get(
-                        "subagent_type"
-                    ):
-                        # The dispatching call's own attribution (data["depth"]/["agent_id"])
-                        # tells us the NEW subagent's depth (+1) and parent invocation id.
-                        # invocation_id for the new subagent is this Task/Agent call's own
-                        # tool_use_id (tuid) — stable, matches agent.py's registry (Task 1).
-                        task_agents[tuid] = {
-                            "agent_type": data["subagent_type"],
-                            "depth": data.get("depth", 0) + 1,
-                            "invocation_id": tuid,
-                            "parent_invocation_id": data.get("agent_id"),
-                        }
-                    tool_started[tuid] = {
-                        "seq": seq,
-                        "t": time.time(),
-                        "input": data.get("input"),
-                        "name": data.get("name"),
-                    }
-                    seq += 1
-
-                elif event_type == "tool_end" and _rid:
-                    tuid = data.get("tool_use_id")
-                    started = tool_started.pop(tuid, None) if tuid else None
-                    _persist_tool_call(
-                        _rid,
-                        _tool_call_record(data, started, root_agent, task_agents, seq),
-                    )
-                    persisted_tool_call_count += 1
-
-                elif event_type == "sdk_session" and _rid:
-                    sid = data.get("session_id")
-                    if sid:
-                        _persist_sdk_session_id(_rid, sid)
-
-                if event_type == "result":
-                    run_result_text = data.get("text", "")
-                    run_success = data.get("success", True)
-                    if getattr(session, "_was_interrupted", False):
-                        run_status = "interrupted"
-                        data = {
-                            **data,
-                            "subtype": "interrupted",
-                            "success": True,
-                            "text": run_result_text
-                            or "Task interrupted. Send a new message to continue.",
-                        }
-                    elif data.get("subtype") == "interrupted":
-                        run_status = "interrupted"
-
-                elif event_type == "error":
-                    msg = (data.get("message") or "").strip()
-                    run_success = False
-                    run_error_message = msg or "Investigation failed"
-                    if "time limit" in msg.lower():
-                        run_status = "timeout"
-
-                await response_queue.put({"event": event_type, "data": data})
+                # The next message starts a new session that resumes this one.
+                resume_session_id = sdk_session_id or resume_session_id
+                _active_sessions.pop(thread_id, None)
+                await _stop_session(session)
+                session = None
 
             if _rid and thought_buffer:
-                _flush_thoughts(_rid, thought_buffer)
+                await asyncio.to_thread(_flush_thoughts, _rid, thought_buffer)
 
-            turn_finished.set()
-            backstop_task.cancel()
-            try:
-                await backstop_task
-            except asyncio.CancelledError:
-                pass
-
-            if not turn_timed_out:
-                run_duration = time.time() - run_start
-                finalize_investigation(
-                    thread_id=thread_id,
-                    prompt=prompt,
-                    result_text=run_result_text,
-                    success=run_success,
-                    tool_calls=run_tool_calls,
-                    duration_seconds=run_duration,
-                    sdk_session_id=session.session_id,
-                    tool_calls_count=persisted_tool_call_count,
-                    run_status=run_status,
-                    error_message=run_error_message,
-                )
+            await asyncio.to_thread(
+                finalize_investigation,
+                thread_id=thread_id,
+                prompt=prompt,
+                result_text=run_result_text,
+                success=run_success,
+                tool_calls=run_tool_calls,
+                duration_seconds=time.time() - run_start,
+                sdk_session_id=sdk_session_id,
+                tool_calls_count=persisted_tool_call_count,
+                run_status=run_status,
+                error_message=run_error_message,
+            )
+            _investigation_slots.release(thread_id)
             await response_queue.put(None)
             logger.info(
                 f"[BG] Completed message processing. Total events: {event_count}"
@@ -1184,28 +1251,28 @@ async def agent_background_task(
         )
         await response_queue.put({"error": str(e)})
     finally:
+        _investigation_slots.release(thread_id)
         _active_sessions.pop(thread_id, None)
         _background_tasks.pop(thread_id, None)
         _message_queues.pop(thread_id, None)
         _response_queues.pop(thread_id, None)
-        if session.client:
-            await session.cleanup()
+        _scope_by_thread.pop(thread_id, None)
+        if session is not None and session.client:
+            await _stop_session(session)
+        if scope is not None:
+            close_session(scope)
         logger.info(f"[BG] Background task ended for thread {thread_id}")
 
 
-def _download_file_attachments(file_downloads: list, thread_id: str):
+def _download_file_attachments(file_downloads: list, workspace: Path) -> None:
     """
     Download file attachments directly using stored token info.
 
     In simple mode there's no sandbox, so we download files in-process
     using the credentials stored in _file_download_tokens. Files are saved
-    to the agent's session directory at /tmp/sessions/{thread_id}/attachments/
-    to match what the enriched prompt tells the agent.
+    to attachments/ in the session's workspace.
     """
-    from pathlib import Path
-
-    # Must match agent.py's session directory for simple mode
-    attachments_dir = Path(f"/tmp/sessions/{thread_id}/attachments")
+    attachments_dir = workspace / "attachments"
     attachments_dir.mkdir(parents=True, exist_ok=True)
 
     for download in file_downloads:
@@ -1274,7 +1341,11 @@ async def create_investigation_stream(
 
         # Download file attachments directly (no sandbox, so download in-process)
         if file_downloads:
-            _download_file_attachments(file_downloads, thread_id)
+            await asyncio.to_thread(
+                _download_file_attachments,
+                file_downloads,
+                workspace_path(*_thread_tenancy(thread_id), thread_id),
+            )
 
         # Send message to background task
         message_queue = _message_queues[thread_id]
@@ -1353,10 +1424,15 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
     Runs agent in-process (no sandbox isolation).
     """
     if not os.environ.get("ANTHROPIC_API_KEY"):
-        raise HTTPException(500, "ANTHROPIC_API_KEY not configured")
+        raise HTTPException(503, "ANTHROPIC_API_KEY not configured")
 
-    thread_id = investigate_request.thread_id or f"thread-{uuid.uuid4().hex[:8]}"
-    is_new = thread_id not in _background_tasks
+    thread_id = investigate_request.thread_id or f"thread-{uuid.uuid4().hex[:16]}"
+    _require_valid_thread_id(thread_id)
+    for attachment in investigate_request.file_attachments or []:
+        try:
+            validate_download_url(attachment.download_url)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
 
     caller = _caller_auth(http_request)
     if thread_id in _team_identity_by_thread:
@@ -1367,6 +1443,25 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
             status_code=403,
             detail="Thread belongs to another team",
         )
+    else:
+        await asyncio.to_thread(
+            _claim_thread, thread_id, caller.org_id, caller.team_node_id
+        )
+
+    is_new = thread_id not in _background_tasks
+    # A running thread keeps its session, so there is nothing to resume.
+    resume_session_id = investigate_request.resume_session_id if is_new else None
+    if resume_session_id:
+        await asyncio.to_thread(
+            _require_own_sdk_session,
+            thread_id,
+            caller.org_id,
+            caller.team_node_id,
+            resume_session_id,
+        )
+    _investigation_slots.acquire(
+        thread_id, caller.rate_limit_key, _PENDING_SLOT_SECONDS
+    )
 
     _team_identity_by_thread[thread_id] = (caller.org_id, caller.team_node_id)
     if not caller.is_service_token:
@@ -1382,11 +1477,9 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
     body_actor = _normalize_trigger_actor(investigate_request.trigger_actor)
     inferred = None
     if not body_actor and not caller.is_service_token:
-        inferred = _actor_from_auth_me(
-            _fetch_auth_me(caller.raw_token) or {},
-        ) or _normalize_trigger_actor(caller.actor_name) or _normalize_trigger_actor(
-            caller.actor_email
-        )
+        inferred = _normalize_trigger_actor(
+            caller.actor_name
+        ) or _normalize_trigger_actor(caller.actor_email)
     actor = body_actor or inferred
     if actor:
         _trigger_actor_by_thread[thread_id] = actor
@@ -1396,9 +1489,7 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
     print(f"🔍 Investigation: thread={thread_id}, new={is_new}")
 
     if is_new:
-        await _ensure_background_task(
-            thread_id, resume_session_id=investigate_request.resume_session_id
-        )
+        await _ensure_background_task(thread_id, resume_session_id=resume_session_id)
 
     # Handle file attachments
     file_downloads = None
@@ -1444,7 +1535,7 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
         is_new,
         images,
         file_downloads,
-        resume_session_id=investigate_request.resume_session_id,
+        resume_session_id=resume_session_id,
     )
 
     return StreamingResponse(
@@ -1608,7 +1699,7 @@ def _episode_from_model(ep) -> dict:
 
 
 @app.get("/memory/episodes")
-async def memory_episodes(request: Request, limit: int = 50):
+def memory_episodes(request: Request, limit: int = 50):
     org_id, team_node_id = _tenancy_from_request(request)
     q = (
         "MATCH (e:Episode {org_id:$org, team_node_id:$team}) "
@@ -1622,7 +1713,7 @@ async def memory_episodes(request: Request, limit: int = 50):
 
 
 @app.get("/memory/stats")
-async def memory_stats(request: Request):
+def memory_stats(request: Request):
     org_id, team_node_id = _tenancy_from_request(request)
     q = (
         "MATCH (e:Episode {org_id:$org, team_node_id:$team}) "
@@ -1668,7 +1759,7 @@ def _overview_strategy_row(r: dict) -> dict:
 
 
 @app.get("/memory/overview")
-async def memory_overview(request: Request):
+def memory_overview(request: Request):
     """Aggregated dashboard data for the Memory overview tab."""
     org_id, team_node_id = _tenancy_from_request(request)
     week_ago = (
@@ -1770,7 +1861,7 @@ async def memory_overview(request: Request):
 
 
 @app.post("/memory/episodes/{episode_id}/reextract")
-async def memory_reextract(request: Request, episode_id: str):
+def memory_reextract(request: Request, episode_id: str):
     org_id, team_node_id = _tenancy_from_request(request)
     store = EpisodeStore()
     ep = store.get_by_episode_id(episode_id, org_id, team_node_id)
@@ -1820,7 +1911,7 @@ async def memory_reextract(request: Request, episode_id: str):
 
 
 @app.post("/memory/search")
-async def memory_search(request: Request, payload: dict):
+def memory_search(request: Request, payload: dict):
     org_id, team_node_id = _tenancy_from_request(request)
     query = payload.get("query") or payload.get("prompt") or ""
     hits = _memret().search(
@@ -1842,7 +1933,7 @@ async def memory_search(request: Request, payload: dict):
 
 
 @app.get("/memory/strategies")
-async def memory_strategies(request: Request):
+def memory_strategies(request: Request):
     org_id, team_node_id = _tenancy_from_request(request)
     q = (
         "MATCH (st:Strategy {org_id:$org, team_node_id:$team}) "
@@ -1854,7 +1945,7 @@ async def memory_strategies(request: Request):
 
 
 @app.patch("/memory/strategies/{strategy_id}")
-async def update_memory_strategy(request: Request, strategy_id: str, payload: dict):
+def update_memory_strategy(request: Request, strategy_id: str, payload: dict):
     org_id, team_node_id = _tenancy_from_request(request)
     strategy_text = (payload.get("strategy_text") or "").strip()
     if not strategy_text:
@@ -1884,7 +1975,7 @@ async def update_memory_strategy(request: Request, strategy_id: str, payload: di
 
 
 @app.delete("/memory/strategies/{strategy_id}")
-async def delete_memory_strategy(request: Request, strategy_id: str):
+def delete_memory_strategy(request: Request, strategy_id: str):
     org_id, team_node_id = _tenancy_from_request(request)
     store = EpisodeStore()
     ok = store.delete_strategy(

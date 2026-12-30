@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Callable, Dict, List, Optional
 
 import httpx
+from attachment_urls import validate_download_url
 from auth import generate_sandbox_jwt
 from dotenv import load_dotenv
 from events import error_event
@@ -258,48 +259,6 @@ class AnswerRequest(BaseModel):
     answers: dict
 
 
-_ALLOWED_DOWNLOAD_HOSTS = frozenset(
-    {
-        "files.slack.com",
-        "files-origin.slack.com",
-    }
-)
-
-
-def _validate_download_url(url: str) -> None:
-    """Validate download URL to prevent SSRF against internal services."""
-    from urllib.parse import urlparse
-
-    parsed = urlparse(url)
-    if parsed.scheme not in ("https", "http"):
-        raise ValueError(f"Invalid URL scheme: {parsed.scheme}")
-    host = (parsed.hostname or "").lower()
-    if not host:
-        raise ValueError("Missing hostname in download URL")
-    # Block private/internal IPs
-    import ipaddress
-
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local:
-            raise ValueError(f"Download URL targets private IP: {host}")
-    except ValueError as e:
-        if "private" in str(e) or "loopback" in str(e) or "link_local" in str(e):
-            raise
-        # Not an IP — it's a hostname, check allowlist
-    if host not in _ALLOWED_DOWNLOAD_HOSTS:
-        # Allow env override for additional hosts (e.g., Google Drive, Teams)
-        extra = os.getenv("ALLOWED_DOWNLOAD_HOSTS", "")
-        extra_hosts = frozenset(
-            h.strip().lower() for h in extra.split(",") if h.strip()
-        )
-        if host not in extra_hosts:
-            raise ValueError(
-                f"Download host '{host}' not in allowlist. "
-                f"Allowed: {', '.join(sorted(_ALLOWED_DOWNLOAD_HOSTS | extra_hosts))}"
-            )
-
-
 def _create_file_download_token(
     download_url: str, auth_header: str, filename: str, size: int
 ) -> str:
@@ -315,7 +274,7 @@ def _create_file_download_token(
     Returns:
         Secure token that can be used to download via /proxy/files/{token}
     """
-    _validate_download_url(download_url)
+    validate_download_url(download_url)
     token = secrets.token_urlsafe(32)
     _file_download_tokens[token] = {
         "download_url": download_url,

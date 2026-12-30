@@ -32,6 +32,26 @@ _FOREIGN_SECRETS = (
     "TOKEN_PEPPER",
 )
 
+# Nothing the LLM's shell runs needs these, so an operator cannot expose them.
+PLATFORM_SECRETS = frozenset(
+    _SERVER_SECRETS
+    + _FOREIGN_SECRETS
+    + (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "LANGFUSE_SECRET_KEY",
+        "LITELLM_MASTER_KEY",
+        "LMNR_PROJECT_API_KEY",
+        "NEO4J_PASSWORD",  # pragma: allowlist secret
+        "NVIDIA_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENSRE_TEAM_TOKEN",
+        "TEAM_TOKEN",
+    )
+)
+
 # Values published in this repository, so anyone can present them.
 _PUBLISHED = frozenset(
     {
