@@ -67,13 +67,14 @@ not been claimed" and the agent replaces the sandbox on the next message.
 | `INTERNAL_SERVICE_SECRET` | With `K8S_GATEWAY_URL` | Presented to k8s-gateway in `X-Internal-Service` |
 | `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV` | No | `1` lets the router start without `INVESTIGATE_AUTH_TOKEN` and accept **unauthenticated** requests. Workstations only <!-- pragma: allowlist secret --> |
 
-The process exits at startup with a clear error if a required value is missing or too short. Generate
+The process exits at startup with a clear error if a required value is missing, too short,
+or a value published in this repository. Generate
 secrets with `openssl rand -hex 32`. Changing `SANDBOX_TOKEN_SECRET` invalidates running
 sandboxes, so roll the agent and router together and recreate sandboxes.
 
 ## Building the Docker Image
 
-Build from the **`sre-agent`** directory (includes shared `service_auth.py` and `sandbox_tokens.py`):
+Build from the **`sre-agent`** directory (includes shared `service_auth.py`, `sandbox_tokens.py` and `runtime_secrets.py`):
 
 ```bash
 export SANDBOX_ROUTER_IMG=your_registry/sandbox-router:latest

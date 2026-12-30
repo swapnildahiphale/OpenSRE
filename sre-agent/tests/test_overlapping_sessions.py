@@ -124,6 +124,7 @@ def sandbox_server(monkeypatch):
 
     monkeypatch.setattr(server, "mint_team_token", refuse)
     monkeypatch.setattr(server, "sandbox_manager", MagicMock())
+    server.sandbox_manager.lacks_credentials.return_value = False
     return server
 
 
@@ -148,3 +149,22 @@ def test_follow_up_works_while_config_service_is_down(sandbox_server):
     )
     assert response.status_code == 200
     sandbox_server.sandbox_manager.reset_sandbox_ttl.assert_called_once()
+
+
+def test_lost_claim_is_replaced_with_a_new_team_token(sandbox_server, monkeypatch):
+    manager = sandbox_server.sandbox_manager
+    manager.execute_in_sandbox.side_effect = sandbox_server.SandboxNotClaimedError("lost")
+
+    def follow_up():
+        async def read():
+            request = sandbox_server.InvestigateRequest(prompt="go", thread_id="t")
+            response = await sandbox_server._investigate_inner(request)
+            return "".join([str(chunk) async for chunk in response.body_iterator])
+
+        return asyncio.run(read())
+
+    assert "No team token for" in follow_up(), "config-service is down"
+    manager.replace_unclaimed_sandbox.assert_not_called()
+    monkeypatch.setattr(sandbox_server, "mint_team_token", lambda *_: "new-token")
+    follow_up()
+    assert manager.replace_unclaimed_sandbox.call_args.kwargs["team_token"] == "new-token"

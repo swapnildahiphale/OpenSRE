@@ -222,7 +222,8 @@ Neither value is passed to a sandbox. Both are read from `opensre-jwt-secret` wi
 External Secrets, or from `opensre-sre-agent-env` when `externalSecrets.enabled=false`.
 In that profile `JWT_SECRET` also belongs in `opensre-sre-agent-env`. With External Secrets,
 `externalSecrets.contract.jwtSecret.enabled` must stay on; rendering fails otherwise. Both
-values need 32+ characters, or the agent and router exit at startup.
+values need 32+ characters and must not be published in this repository. Otherwise the router
+exits at startup, and the agent exits or answers 503.
 
 Each directly created sandbox gets its own Secret (label `component=sandbox-credentials`)
 holding its Envoy config, with its JWT, and its tokens. The Sandbox owns it, so Kubernetes

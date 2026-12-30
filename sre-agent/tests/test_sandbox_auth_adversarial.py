@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+import runtime_secrets
 import yaml
 from fastapi.testclient import TestClient
 
@@ -127,6 +128,21 @@ def test_startup_fails_closed_without_token(flag):
     code = "import service_auth as m; m.assert_startup_auth_config('x')"
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env)
     assert result.returncode != 0
+
+
+@pytest.mark.parametrize("name", ["INVESTIGATE_AUTH_TOKEN", "SANDBOX_TOKEN_SECRET"])
+def test_router_refuses_a_published_token_of_valid_length(name):
+    published = max(runtime_secrets._PUBLISHED, key=len)
+    assert len(published) >= 32
+    good = {"INVESTIGATE_AUTH_TOKEN": "a" * 40, "SANDBOX_TOKEN_SECRET": "b" * 40}
+    env = {**os.environ, "SANDBOX_NAMESPACE": "ns", **good}
+    run = [sys.executable, "-c", "import sandbox_router"]
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "sandbox-router")])
+    assert subprocess.run(run, env=env, capture_output=True).returncode == 0  # pragma: allowlist secret
+    refused = subprocess.run(run, env={**env, name: published}, capture_output=True, text=True)  # pragma: allowlist secret
+    assert refused.returncode != 0
+    assert f"{name} is a value published" in refused.stderr
+    assert published not in refused.stderr
 
 
 def test_compose_declares_each_env_var_once():

@@ -33,6 +33,8 @@ import sys
 import time
 from pathlib import Path
 
+from runtime_secrets import is_placeholder_secret
+
 MIN_SECRET_LENGTH = 32
 # Error detail that tells the agent a claim was lost, not that a credential is wrong.
 NOT_CLAIMED = "Sandbox has not been claimed"
@@ -46,6 +48,11 @@ def load_token_secret(service_name: str) -> str:
         raise SystemExit(
             f"{service_name}: SANDBOX_TOKEN_SECRET is required and must be at least "
             f"{MIN_SECRET_LENGTH} characters (generate one with: openssl rand -hex 32)"
+        )
+    if is_placeholder_secret(secret):
+        raise SystemExit(
+            f"{service_name}: SANDBOX_TOKEN_SECRET is a value published in the "
+            "OpenSRE repository (generate one with: openssl rand -hex 32)"
         )
     if secret == os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip():
         raise SystemExit(
