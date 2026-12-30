@@ -34,7 +34,11 @@ services:
   teamsBot:
     enabled: false
   k8sGateway:
-    enabled: false
+    enabled: true  # pragma: allowlist secret
+    image: opensre/k8s-gateway-stub:dev
+    replicas: 1
+    pdb:
+      enabled: false
   credentialResolver:
     enabled: false
 

@@ -1,9 +1,11 @@
 """Credential-resolver stub for Kind sandbox E2E.
 
-Allows every ext_authz check and forwards LLM calls with a key that only this
+Allows every ext_authz check, logging the sandbox named in the JWT, and forwards LLM calls with a key that only this
 process holds, so sandboxes run with their placeholder key.
 """
 
+import base64
+import json
 import os
 
 import httpx
@@ -28,8 +30,18 @@ async def integrations():
     return {"integrations": []}
 
 
+def _jwt_subject(token: str) -> str:
+    """Tenant and sandbox a JWT names. The signature is not checked."""
+    if not token:
+        return "missing"
+    body = token.split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    return f"{claims.get('tenant_id')}/{claims.get('sandbox_name')}"
+
+
 @app.api_route("/extauthz/{path:path}", methods=["GET", "POST"])
-async def ext_authz(path: str):
+async def ext_authz(path: str, request: Request):
+    print(f"ext_authz jwt={_jwt_subject(request.headers.get('x-sandbox-jwt', ''))}")
     return Response(status_code=200)
 
 
