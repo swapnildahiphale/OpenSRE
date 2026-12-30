@@ -32,7 +32,7 @@ Set `INTERNAL_CREDENTIALS_REQUIRE_SIGNED_TOKEN=1` to refuse the raw secret on th
 
 ### Tenant identity
 
-Org and team come only from a verified credential (team token, admin token, or signed service token). `X-Org-Id` and `X-Team-Node-Id` never authenticate a request. An org admin can use `X-Org-Id` only for its own org. <!-- pragma: allowlist secret -->
+Org and team come only from a verified credential (team token, admin token, or signed service token). `X-Org-Id` and `X-Team-Node-Id` never authenticate a request. `X-Org-Id` only selects the org for callers that are not bound to one (the shared secret and the super-admin token). <!-- pragma: allowlist secret -->
 
 Secrets that match a value published in this repository, or a `change-me` style placeholder, count as unset.
 
