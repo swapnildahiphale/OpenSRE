@@ -44,36 +44,16 @@ def list_kubeconfig_contexts():
         return []
 
 
-def _list_session_clusters(session_url):
-    """Simple mode: the agent server asks config-service for this session's team."""
-    import httpx
-
-    try:
-        response = httpx.get(
-            f"{session_url}/k8s-clusters",
-            headers={
-                "Authorization": f"Bearer {os.environ.get('OPENSRE_SESSION_TOKEN', '')}"
-            },
-            timeout=15.0,
-            trust_env=False,
-        )
-        payload = response.json()
-        response.raise_for_status()
-        clusters = payload["result"]
-    except httpx.HTTPStatusError:
-        return [], payload.get("detail", "request failed")
-    except (httpx.HTTPError, ValueError, KeyError) as e:
-        return [], f"agent server request failed: {type(e).__name__}"
-    for c in clusters:
-        c["mode"] = "gateway (remote)"
-    return clusters, None
-
-
 def list_gateway_clusters():
     """List the team's remote clusters. Returns (clusters, error)."""
-    session_url = os.environ.get("OPENSRE_SESSION_URL")
-    if session_url:
-        return _list_session_clusters(session_url)
+    if os.environ.get("OPENSRE_SESSION_URL"):
+        from k8s_gateway_client import call_agent_server
+
+        try:
+            clusters = call_agent_server("GET", "/k8s-clusters")
+        except RuntimeError as e:
+            return [], str(e)
+        return [{**c, "mode": "gateway (remote)"} for c in clusters], None
 
     import httpx
 

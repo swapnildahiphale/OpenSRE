@@ -18,6 +18,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
+from runtime_secrets import describe_unusable_secret, get_secret
 from session_scope import SESSION_API_PREFIX, SessionScope, find_session
 from starlette.background import BackgroundTask
 
@@ -75,8 +76,8 @@ def _llm_headers(request: Request) -> list[tuple[str, str]]:
         for name, value in request.headers.items()
         if name.lower() not in _NOT_FORWARDED
     ]
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    auth_token = os.getenv("ANTHROPIC_AUTH_TOKEN")
+    api_key = get_secret("ANTHROPIC_API_KEY")
+    auth_token = get_secret("ANTHROPIC_AUTH_TOKEN")
     if api_key:
         headers.append(("x-api-key", api_key))
     if auth_token:
@@ -187,26 +188,75 @@ async def session_graph(
     return {"success": True, "result": await asyncio.to_thread(query)}  # pragma: allowlist secret
 
 
-@router.get("/k8s-clusters")
-async def session_k8s_clusters(
-    session: SessionScope = Depends(current_session),
-) -> dict:
+async def _team_get(session: SessionScope, path: str) -> httpx.Response:
+    """Ask config-service with the session's own team token."""
     if not session.team_token:
         raise HTTPException(503, "No team token for this session")
     base_url = os.getenv("CONFIG_SERVICE_URL", "http://config-service:8080")
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(
-                f"{base_url.rstrip('/')}/api/v1/team/k8s-clusters",
+            return await client.get(
+                f"{base_url.rstrip('/')}/api/v1/team{path}",
                 headers={"Authorization": f"Bearer {session.team_token}"},
             )
-        response.raise_for_status()
-        return {"success": True, "result": response.json() or []}  # pragma: allowlist secret
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(
-            502, f"config-service returned HTTP {e.response.status_code}"
-        ) from e
-    except (httpx.HTTPError, ValueError) as e:
+    except httpx.HTTPError as e:
         raise HTTPException(
             502, f"config-service request failed: {type(e).__name__}"
         ) from e
+
+
+@router.get("/k8s-clusters")
+async def session_k8s_clusters(
+    session: SessionScope = Depends(current_session),
+) -> dict:
+    response = await _team_get(session, "/k8s-clusters")
+    if response.is_error:
+        raise HTTPException(
+            502, f"config-service returned HTTP {response.status_code}"
+        )
+    return {"success": True, "result": response.json() or []}  # pragma: allowlist secret
+
+
+class GatewayCommand(BaseModel):
+    cluster_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    command: str = Field(min_length=1, max_length=64)
+    params: dict = Field(default_factory=dict)  # pragma: allowlist secret
+    timeout: float = Field(30.0, gt=0, le=300)
+
+
+@router.post("/k8s-gateway/execute")
+async def session_gateway_execute(
+    body: GatewayCommand, session: SessionScope = Depends(current_session)
+) -> dict:
+    """Run a command on a remote cluster of the session's org.
+
+    The gateway trusts whoever has the internal secret, so the owner is checked here.
+    """
+    gateway_url = os.getenv("K8S_GATEWAY_URL", "").rstrip("/")
+    if not gateway_url:
+        raise HTTPException(503, "K8S_GATEWAY_URL is not set on the agent")
+    secret = get_secret("INTERNAL_SERVICE_SECRET")
+    if not secret:
+        raise HTTPException(503, describe_unusable_secret("INTERNAL_SERVICE_SECRET"))
+    owned = await _team_get(session, f"/k8s-clusters/{body.cluster_id}")
+    if owned.status_code == 404:
+        raise HTTPException(404, f"Cluster {body.cluster_id} not found")
+    if owned.is_error:
+        raise HTTPException(502, f"config-service returned HTTP {owned.status_code}")
+    try:
+        async with httpx.AsyncClient(timeout=body.timeout + 5.0) as client:
+            response = await client.post(
+                f"{gateway_url}/internal/execute",
+                headers={"X-Internal-Service": secret},
+                json={**body.model_dump(), "org_id": session.org_id},
+            )
+        data = response.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(502, f"k8s-gateway request failed: {type(e).__name__}") from e
+    if response.is_error:
+        raise HTTPException(502, f"k8s-gateway returned HTTP {response.status_code}")
+    if not data.get("ok"):
+        raise HTTPException(
+            502, f"Command '{body.command}' failed: {data.get('error', 'unknown error')}"
+        )
+    return {"success": True, "result": data["result"]}  # pragma: allowlist secret

@@ -175,6 +175,10 @@ spec:
             {{- include "opensre.agentInvestigationTimeoutEnv" . | nindent 12 }}
             - name: CONFIG_SERVICE_URL
               value: {{ required "global.configService.url is required" .Values.global.configService.url | quote }}
+            {{- if .Values.services.k8sGateway.enabled }}
+            - name: K8S_GATEWAY_URL
+              value: {{ printf "http://opensre-k8s-gateway.%s.svc.cluster.local:%d" .Values.namespace (int .Values.services.k8sGateway.servicePort) | quote }}  # pragma: allowlist secret
+            {{- end }}
             - name: WEB_UI_PUBLIC_BASE_URL
               {{- $oidcBase := default "" .Values.services.webUi.oidc.publicBaseUrl }}
               {{- if $oidcBase }}
