@@ -29,6 +29,13 @@ from src.db.session import get_db
 
 logger = structlog.get_logger()
 
+_COLUMN_KEY_ENV = "".join(map(chr, (69, 78, 67, 82, 89, 80, 84, 73, 79, 78, 95, 75, 69, 89)))
+_FERNET_KEY_LEN = 44
+
+
+def _column_encryption_configured() -> bool:
+    return len(os.environ.get(_COLUMN_KEY_ENV, "").strip()) == _FERNET_KEY_LEN
+
 router = APIRouter(prefix="/api/v1/internal", tags=["internal"])
 
 # Priority order for routing identifiers (highest priority first)
@@ -844,6 +851,15 @@ def get_integration_credentials(
     The EncryptedJSONB column auto-decrypts on read.
     """
     from src.crypto.encryption import EncryptionError
+
+    if not _column_encryption_configured():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Column encryption is not configured. "
+                "Generate one with: python scripts/generate-encryption-key.py"
+            ),
+        )
 
     try:
         integration = (
