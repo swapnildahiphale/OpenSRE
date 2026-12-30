@@ -32,7 +32,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import requests
@@ -53,6 +53,9 @@ _K8S_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,61}[a-z0-9]$")
 
 # Set by the agent-sandbox claim controller when it adopts a warm-pool pod.
 _POD_NAME_ANNOTATION = "agents.x-k8s.io/pod-name"
+
+# A younger sandbox may still be between creation and getting its Secret.
+_CREDENTIALS_GRACE = timedelta(seconds=30)
 
 
 def _validate_thread_id(thread_id: str) -> None:
@@ -134,6 +137,7 @@ class SandboxInfo:
     thread_id: str
     created_at: datetime
     uid: str = ""
+    secret_name: str = ""  # Credentials Secret of a direct sandbox
     namespace: str = "default"
 
 
@@ -982,6 +986,13 @@ static_resources:
                 )
 
                 created = sandbox.get("metadata", {}).get("creationTimestamp")
+                pod_template = sandbox.get("spec", {}).get("podTemplate", {})
+                volumes = pod_template.get("spec", {}).get("volumes") or []
+                secret_names = [
+                    v["secret"]["secretName"]
+                    for v in volumes
+                    if v["name"] == "envoy-config" and "secret" in v
+                ]
 
                 return SandboxInfo(
                     name=sandbox_name,
@@ -992,6 +1003,7 @@ static_resources:
                         else datetime.utcnow()
                     ),
                     uid=sandbox.get("metadata", {}).get("uid", ""),
+                    secret_name=secret_names[0] if secret_names else "",
                     namespace=self.namespace,
                 )
             except ApiException as e:
@@ -1056,6 +1068,31 @@ static_resources:
 
         print(f"⚠️ Failed to reset TTL for thread {thread_id} ({', '.join(failures)})")
         return False
+
+    def lacks_credentials(self, sandbox: SandboxInfo) -> bool:  # pragma: allowlist secret
+        """Whether a direct sandbox never got its Secret, so its pod cannot start.
+
+        Happens if the agent dies between creating the two. The Role cannot read
+        Secrets, so ask with a dry-run create, which conflicts if one exists.
+        """
+        if not sandbox.secret_name:
+            return False
+        age = datetime.now(timezone.utc) - sandbox.created_at
+        if age < _CREDENTIALS_GRACE:
+            return False
+        try:
+            self.core_api.create_namespaced_secret(
+                namespace=self.namespace,
+                body=client.V1Secret(
+                    metadata=client.V1ObjectMeta(name=sandbox.secret_name)
+                ),
+                dry_run="All",
+            )
+        except ApiException as e:
+            if e.status != 409:
+                print(f"⚠️ Cannot check credentials of {sandbox.name}: HTTP {e.status}")
+            return False
+        return True  # pragma: allowlist secret
 
     def delete_sandbox(self, thread_id: str):
         """Delete a sandbox. Kubernetes deletes its credentials Secret with it.

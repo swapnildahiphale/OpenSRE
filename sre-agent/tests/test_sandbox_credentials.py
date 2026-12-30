@@ -1,11 +1,13 @@
 """Per-sandbox credentials: isolation, warm-pool claims, manifests, fail-fast."""
 
+import asyncio
 import importlib
 import importlib.util
 import json
 import subprocess
 import sys
 import types
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -331,6 +333,59 @@ def test_sandbox_without_credentials_is_removed(manager):
         manager.create_sandbox("t1")
     delete = manager.custom_api.delete_namespaced_custom_object
     assert delete.call_args.kwargs["name"] == "investigation-t1"
+
+
+def existing_sandbox(manager, age_seconds=60):
+    """Make the API return a sandbox as created by create_sandbox()."""
+    manager.create_sandbox("t1")
+    body, secret = created(manager)
+    born = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
+    metadata = {"uid": "uid-1", "creationTimestamp": born.isoformat()}
+    manager.custom_api.get_namespaced_custom_object.return_value = {**body, "metadata": metadata}
+    manager.core_api.create_namespaced_secret.reset_mock()
+    return secret.metadata.name
+
+
+@pytest.mark.parametrize("status, lacking", [(None, 1), (409, 0), (403, 0), (500, 0)])
+def test_missing_credentials_are_detected_without_reading_secrets(manager, status, lacking):
+    name = existing_sandbox(manager)
+    probe = manager.core_api.create_namespaced_secret
+    probe.side_effect = ApiException(status) if status else None
+    assert manager.lacks_credentials(manager.get_sandbox("t1")) == bool(lacking)
+    assert probe.call_args.kwargs["dry_run"] == "All"
+    assert probe.call_args.kwargs["body"].metadata.name == name
+    manager.core_api.read_namespaced_secret.assert_not_called()
+
+
+def test_sandbox_still_being_created_is_left_alone(manager):
+    existing_sandbox(manager, age_seconds=1)
+    assert not manager.lacks_credentials(manager.get_sandbox("t1"))
+
+
+def test_warm_pool_sandbox_has_no_secret_to_lack(manager):
+    volumes = [{"name": "envoy-config", "configMap": {"name": "envoy-warmpool-config"}}]
+    manager.custom_api.get_namespaced_custom_object.return_value = {
+        "metadata": {"uid": "uid-1", "creationTimestamp": "2026-01-01T00:00:00Z"},
+        "spec": {"podTemplate": {"spec": {"volumes": volumes}}},
+    }
+    assert not manager.lacks_credentials(manager.get_sandbox("t1"))
+    manager.core_api.create_namespaced_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("lacking", [1, 0])
+def test_follow_up_recreates_only_a_sandbox_without_credentials(monkeypatch, lacking):
+    monkeypatch.setattr(sm.SandboxManager, "_load_k8s_config", lambda self: None)
+    monkeypatch.delenv("USE_WARM_POOL", raising=False)
+    monkeypatch.delitem(sys.modules, "server", raising=False)
+    server = importlib.import_module("server")
+    fake = MagicMock()
+    fake.lacks_credentials.return_value = lacking
+    monkeypatch.setattr(server, "sandbox_manager", fake)
+    monkeypatch.setattr(server, "get_or_create_session_jwt", lambda *_a: ("jwt", 1))
+    asyncio.run(server._investigate_inner(server.InvestigateRequest(prompt="x", thread_id="t1")))
+    assert fake.delete_sandbox.call_count == lacking
+    assert fake.create_sandbox.call_count == lacking
+    assert fake.reset_sandbox_ttl.call_count == 1 - lacking
 
 
 def ready_pod(manager):

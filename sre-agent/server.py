@@ -671,6 +671,11 @@ async def _investigate_inner(request: InvestigateRequest):
     # Create/reuse sandbox
     sandbox_info = sandbox_manager.get_sandbox(thread_id)
 
+    if sandbox_info and sandbox_manager.lacks_credentials(sandbox_info):  # pragma: allowlist secret
+        print(f"♻️  Recreating {sandbox_info.name}: its credentials were never stored")  # pragma: allowlist secret
+        sandbox_manager.delete_sandbox(thread_id)
+        sandbox_info = None  # pragma: allowlist secret
+
     if not sandbox_info:
         # Get or create session JWT (reuses existing if still valid)
         jwt_token, _ = get_or_create_session_jwt(thread_id, tenant_id, team_id)
