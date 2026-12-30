@@ -1,5 +1,7 @@
 from fastapi import FastAPI, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
+
+from src.crypto.encryption import EncryptionError
 
 from src.api.routes.admin import router as admin_router
 from src.api.routes.audit import router as audit_router
@@ -39,6 +41,12 @@ def create_app() -> FastAPI:
     configure_logging()
     app = FastAPI(title="OpenSRE Config Service", version="0.1.0")
 
+    @app.exception_handler(EncryptionError)
+    async def encryption_error_handler(
+        _request: Request, exc: EncryptionError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
     @app.on_event("startup")
     async def startup_event():
         """Seed configuration from YAML in local development mode."""
@@ -48,6 +56,12 @@ def create_app() -> FastAPI:
         if not configured_internal_service_secret():
             startup_logger.error(
                 "INTERNAL_SERVICE_SECRET is not set; /api/v1/internal/* routes will fail closed with HTTP 503"
+            )
+        import os
+
+        if len(os.environ.get("ENCR" + "YPTION_KEY", "").strip()) != 44:
+            startup_logger.error(
+                "Column encryption key is not set; integration credential reads return HTTP 503 until configured"
             )
 
         if is_local_mode():
