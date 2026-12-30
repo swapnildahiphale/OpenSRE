@@ -1,5 +1,6 @@
 """Tenant isolation: identity comes only from verified credentials."""
 
+import re
 import time
 
 import jwt
@@ -10,16 +11,27 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from src.api.auth import require_team_auth
 from src.api.internal_auth import SERVICE_TOKEN_AUDIENCE
 from src.api.main import create_app
-from src.api.routes import auth_me
+from src.api.routes import (
+    admin,  # pragma: allowlist secret
+    auth_me,
+    k8s_clusters,
+    scheduled_jobs,
+    team,
+    templates,
+)
 from src.core.impersonation import verify_team_impersonation_token
 from src.core.security import hash_token
+from src.crypto import encryption
 from src.db import session as db_session_module
 from src.db.base import Base
 from src.db.models import (
     GitHubInstallation,
     Integration,
+    K8sCluster,
+    K8sClusterStatus,
     NodeType,
     OrgAdminToken,  # pragma: allowlist secret
     OrgNode,
@@ -32,6 +44,8 @@ from src.db.session import get_db
 SECRET = "unit-test-shared-secret-0123456789abcdef"
 PEPPER = "unit-test-pepper-0123456789abcdef"
 ORGS = ("acme", "globex")
+CLUSTERS = "/api/v1/team/k8s-clusters"
+SPOOFED = {"X-Org-Id": "globex", "X-Team-Node-Id": "globex"}
 
 
 @pytest.fixture()
@@ -128,6 +142,7 @@ def ctx(monkeypatch):
     app = create_app()
     app.dependency_overrides[get_db] = db
     app.dependency_overrides[auth_me.get_db] = db
+    app.dependency_overrides[admin.get_db] = db  # pragma: allowlist secret
     client = TestClient(app, raise_server_exceptions=False)
     client.make_session = make_session
     return client
@@ -194,6 +209,38 @@ def test_org_admin_token_still_reaches_org_settings(ctx):  # pragma: allowlist s
     path = "/api/v1/config/me/org-settings"
     assert ctx.get(path, headers=bearer("acme-admin.s")).status_code == 200  # pragma: allowlist secret
     assert ctx.get(path, headers={"X-Org-Id": "acme", "X-Team-Node-Id": "t1"}).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, bearer("x.y"), bearer("junk")], ids=["headers-only", "bad-token", "junk"]
+)
+def test_spoofed_headers_cannot_touch_another_orgs_clusters(ctx, extra):
+    owner = bearer("globex-team.s")
+    with ctx.make_session() as s:
+        s.add(
+            K8sCluster(
+                id="victim-id",
+                org_id="globex",
+                team_node_id="globex",
+                cluster_name="victim",
+                token_id="victim-token",
+                status=K8sClusterStatus.disconnected,
+            )
+        )
+        s.commit()
+    cluster = f"{CLUSTERS}/victim-id"
+    headers = {**SPOOFED, **extra}
+    assert ctx.get(CLUSTERS, headers=headers).status_code == 401
+    assert ctx.get(cluster, headers=headers).status_code == 401
+    created = ctx.post(CLUSTERS, headers=headers, json={"cluster_name": "evil"})
+    assert created.status_code == 401
+    assert ctx.delete(cluster, headers=headers).status_code == 401
+    other = {**SPOOFED, **bearer("acme-team.s")}
+    assert ctx.get(cluster, headers=other).status_code == 404
+    assert ctx.delete(cluster, headers=other).status_code == 404
+    assert ctx.get(CLUSTERS, headers=owner).status_code == 200
+    with ctx.make_session() as s:
+        assert [c.cluster_name for c in s.query(K8sCluster)] == ["victim"]
 
 
 # --- signed service tokens ---------------------------------------------------
@@ -280,6 +327,65 @@ def test_minted_team_token_is_read_only(ctx):
         == 403
     )
     assert ctx.get("/api/v1/team/k8s-clusters", headers=headers).status_code == 200
+
+
+def _uses_team_auth(dependant):
+    return dependant.call is require_team_auth or any(
+        _uses_team_auth(d) for d in dependant.dependencies
+    )
+
+
+def test_read_only_token_is_refused_on_every_team_write(ctx):
+    token = bearer(mint(ctx).json()["token"])
+    writes = [
+        (method, re.sub(r"{[^}]+}", "x", route.path))
+        for module in (k8s_clusters, scheduled_jobs, team, templates)
+        for route in module.router.routes
+        if _uses_team_auth(route.dependant)
+        for method in route.methods - {"GET", "HEAD", "OPTIONS"}
+    ]
+    for expected in (
+        ("POST", "/api/v1/team/knowledge/documents"),
+        ("POST", "/api/v1/team/pending-changes/x/approve"),
+        ("POST", "/api/v1/config/me/scheduled-jobs"),
+        ("DELETE", "/api/v1/config/me/scheduled-jobs/x"),
+        ("POST", "/api/v1/team/templates/x/apply"),
+        ("POST", CLUSTERS),
+    ):
+        assert expected in writes
+    statuses = {w: ctx.request(*w, headers=token, json={}).status_code for w in writes}
+    assert {w: s for w, s in statuses.items() if s != 403} == {}
+
+
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        (
+            "/api/v1/team/knowledge/documents",
+            {"title": "t", "content": "c"},
+        ),
+        (
+            "/api/v1/config/me/scheduled-jobs",
+            {
+                "name": "j",
+                "schedule": "0 8 * * *",
+                "agent_input": {"prompt": "p"},
+            },
+        ),
+    ],
+)
+def test_only_a_read_only_token_is_refused_on_team_writes(ctx, path, body):
+    token = bearer(mint(ctx).json()["token"])
+    assert ctx.get(path, headers=token).status_code == 200
+    assert ctx.post(path, headers=token, json=body).status_code == 403
+    r = ctx.post(path, headers=bearer("acme-team.s"), json=body)
+    assert r.status_code in (200, 201), r.text
+
+
+def test_read_only_token_cannot_file_proposals(ctx):
+    token = bearer(mint(ctx).json()["token"])
+    r = ctx.post("/api/v1/remediations", headers=token, json={})
+    assert r.status_code == 403
 
 
 def test_mint_refuses_shared_secret_other_org_and_unknown_team(ctx):
@@ -395,3 +501,53 @@ def test_database_outage_is_503(ctx):
     r = ctx.get("/api/v1/config/me", headers=bearer("acme-team.s"))
     assert r.status_code == 503
     assert "refused" not in r.text
+
+
+@pytest.fixture()
+def rotated_key(ctx, monkeypatch):
+    """The stored "pd" credential was saved with a key that is gone."""
+    monkeypatch.setenv("ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr(encryption, "_encryption_service", None)
+    return "/api/v1/admin/orgs/acme/integrations"  # pragma: allowlist secret
+
+
+def test_undecryptable_credential_can_be_entered_again(ctx, rotated_key):
+    read = "/api/v1/internal/credentials/acme/pd"
+    service = internal(service_token("acme"))
+    assert ctx.get(read, headers=service).status_code == 503
+    r = ctx.put(
+        f"{rotated_key}/pd",
+        headers=bearer("acme-admin.s"),  # pragma: allowlist secret
+        json={"status": "connected", "config": {"api_token": "new"}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "connected" and r.json()["error_message"] is None
+    assert ctx.get(read, headers=service).json()["config"] == {"api_token": "new"}
+
+
+def test_undecryptable_credential_is_flagged_not_fatal(ctx, rotated_key):
+    operator = bearer("acme-admin.s")  # pragma: allowlist secret
+    good = {"status": "connected", "config": {"api_key": "good"}}
+    assert ctx.put(f"{rotated_key}/dd", headers=operator, json=good).status_code == 200
+    # A change that leaves the credential alone must not hide that it is unreadable.
+    renamed = ctx.put(f"{rotated_key}/pd", headers=operator, json={"display_name": "PD"})
+    assert (renamed.status_code, renamed.json()["status"]) == (200, "error")
+
+    r = ctx.get(rotated_key, headers=operator)
+    assert r.status_code == 200, r.text
+    rows = {i["integration_id"]: i for i in r.json()}
+    assert rows["dd"]["config"] == {"api_key": "good"}
+    assert (rows["pd"]["status"], rows["pd"]["config"]) == ("error", {})
+    assert "ENCRYPTION_KEY" in rows["pd"]["error_message"]
+    assert ctx.get(f"{rotated_key}/pd", headers=operator).json()["status"] == "error"
+    health = ctx.get("/api/v1/admin/orgs/acme/health", headers=operator)  # pragma: allowlist secret
+    assert health.status_code == 200
+
+
+def test_missing_encryption_key_is_503(ctx, monkeypatch):
+    monkeypatch.delenv("ENCRYPTION_KEY")
+    monkeypatch.setattr(encryption, "_encryption_service", None)
+    r = ctx.get(
+        "/api/v1/admin/orgs/acme/integrations", headers=bearer("acme-admin.s")  # pragma: allowlist secret
+    )
+    assert r.status_code == 503

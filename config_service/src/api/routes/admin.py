@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from src.api.auth import AdminPrincipal, authenticate_admin_request
 from src.core.audit_log import audit_logger
@@ -1701,7 +1701,13 @@ def admin_get_system_health(
     from src.db.models import Integration
 
     # Get all integrations for the org
-    integrations = session.query(Integration).filter(Integration.org_id == org_id).all()
+    # config is not needed here, and one undecryptable row would fail the request.
+    integrations = (
+        session.query(Integration)
+        .options(defer(Integration.config))
+        .filter(Integration.org_id == org_id)
+        .all()
+    )
 
     integration_status = []
     for integration in integrations:
@@ -1712,9 +1718,9 @@ def admin_get_system_health(
         }
         integration_status.append(
             {
-                "name": integration.integration_type,
+                "name": integration.integration_id,
                 "status": status_map.get(integration.status, "not_configured"),
-                "icon": integration.integration_type,
+                "icon": integration.integration_id,
             }
         )
 

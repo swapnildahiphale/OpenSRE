@@ -58,7 +58,6 @@ kubectl create secret generic opensre-config-service-env -n opensre \
   --from-literal=ADMIN_TOKEN="$(openssl rand -hex 32)"  # pragma: allowlist secret
 kubectl create secret generic opensre-sre-agent-env -n opensre \
   --from-literal=ANTHROPIC_API_KEY='sk-ant-...' \
-  --from-literal=CONFIG_SERVICE_URL='http://opensre-config-service:8080' \
   --from-literal=INVESTIGATE_AUTH_TOKEN="${INVESTIGATE_TOKEN}" \
   --from-literal=OPENSRE_TENANT_ID='pilot' \
   --from-literal=OPENSRE_TEAM_ID='pilot' \
@@ -84,7 +83,7 @@ Placeholder values such as `change-me`, and values published in this repository,
 | Secret | Keys (representative) |
 |--------|------------------------|
 | `opensre-config-service-env` | `DATABASE_URL`, `ADMIN_TOKEN`, `TOKEN_PEPPER`, **`ENCRYPTION_KEY`**, **`INTERNAL_SERVICE_SECRET`**, `IMPERSONATION_JWT_SECRET`, `ADMIN_AUTH_MODE=token`, `TEAM_AUTH_MODE=token` (see example above) |
-| `opensre-sre-agent-env` | `ANTHROPIC_API_KEY`, `CONFIG_SERVICE_URL`, **`INVESTIGATE_AUTH_TOKEN`** (required), `OPENSRE_TENANT_ID`, `OPENSRE_TEAM_ID`, graph bolt URI and password, `CLAUDE_CONFIG_DIR`, integration vars from `.env` |
+| `opensre-sre-agent-env` | `ANTHROPIC_API_KEY`, **`INVESTIGATE_AUTH_TOKEN`** (required), `OPENSRE_TENANT_ID`, `OPENSRE_TEAM_ID`, graph bolt URI and password, `CLAUDE_CONFIG_DIR`, integration vars from `.env` |
 | `opensre-teams-bot-env` | If `teamsBot` is enabled: the `TEAMS_*` app credentials. `INVESTIGATE_AUTH_TOKEN` comes from `opensre-sre-agent-env` (or `secrets.investigateAuth`), not from this Secret |
 | `opensre-web-ui-env` | Optional; chart sets in-cluster service URLs |
 
@@ -190,7 +189,7 @@ Before upgrading, check the two Secrets. Changing one key with `kubectl patch` k
 |-----|--------|-------|
 | `INTERNAL_SERVICE_SECRET` | `opensre-config-service-env` | `openssl rand -hex 32`. The chart gives this value to the agent and the other callers |
 | `INVESTIGATE_AUTH_TOKEN` | `opensre-sre-agent-env` | `openssl rand -hex 32`. The bots read it from here |
-| `ENCRYPTION_KEY` | `opensre-config-service-env` | Fernet key. **Keep the current one if you have it**: credentials saved with another key can no longer be read (HTTP 503) and must be entered again |
+| `ENCRYPTION_KEY` | `opensre-config-service-env` | Fernet key. **Keep the current one if you have it**: credentials saved with another key can no longer be read (HTTP 503; the integration list shows them with status `error`) until you save them again |
 | `ADMIN_TOKEN`, `TOKEN_PEPPER`, `IMPERSONATION_JWT_SECRET` | `opensre-config-service-env` | Replace them if they are still `change-me`, as an earlier version of this page showed. A new `TOKEN_PEPPER` invalidates every team and org token, so issue new ones | <!-- pragma: allowlist secret -->
 
 1. Update the Secrets.

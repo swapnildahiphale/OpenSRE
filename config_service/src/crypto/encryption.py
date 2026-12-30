@@ -23,6 +23,10 @@ class EncryptionError(Exception):
     pass
 
 
+class DecryptionError(EncryptionError):
+    """Raised for a value that was encrypted with another ENCRYPTION_KEY."""
+
+
 class EncryptionService:
     """
     Handles encryption and decryption of sensitive data using Fernet.
@@ -93,7 +97,7 @@ class EncryptionService:
             decrypted_bytes = self.fernet.decrypt(ciphertext.encode())
             return decrypted_bytes.decode()
         except InvalidToken:
-            raise EncryptionError("Decryption failed: invalid token or corrupted data")
+            raise DecryptionError("Decryption failed: invalid token or corrupted data")
         except Exception as e:
             raise EncryptionError(f"Decryption failed: {e}")
 
