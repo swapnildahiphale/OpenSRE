@@ -1684,6 +1684,7 @@ class InteractiveAgentSession:
         # the streaming-input running total instead of a sum of every result.
         last_result_message = None
         last_llm_model = None
+        orphaned_task_reported = False
 
         # Timeout for receive_messages drain (10 minutes for complex investigations)
         # This prevents hanging forever if interrupted from another request
@@ -1873,6 +1874,7 @@ class InteractiveAgentSession:
                                         "TaskNotification for unknown task_id=%s",
                                         message.task_id,
                                     )
+                                    orphaned_task_reported = True  # pragma: allowlist secret
                                 else:
                                     self._outstanding_background_tasks.discard(
                                         message.task_id
@@ -1935,6 +1937,18 @@ class InteractiveAgentSession:
                                 if ev is not None:
                                     yield ev
                             elif isinstance(message, ResultMessage):
+                                # A resumed CLI closes the previous process's
+                                # background tasks with an empty result before it
+                                # reads the prompt. Taking that as this turn's
+                                # answer shifts every later answer by one turn.
+                                if (
+                                    orphaned_task_reported
+                                    and message.num_turns == 0
+                                    and message.subtype == "success"
+                                    and not message.is_error
+                                    and not message.result
+                                ):
+                                    continue
                                 # Capture the SDK session id for durable resume.
                                 new_id, ev = session_id_event_if_changed(
                                     self.thread_id, self.session_id, message
