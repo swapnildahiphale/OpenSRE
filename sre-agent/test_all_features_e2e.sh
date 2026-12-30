@@ -8,11 +8,14 @@ echo ""
 
 THREAD_ID="thread-full-test-$(date +%s)"
 
+: "${INVESTIGATE_AUTH_TOKEN:?export the same INVESTIGATE_AUTH_TOKEN the agent uses}"
+
 # Test 1: Basic Query
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "Test 1: Basic Query"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 RESULT1=$(curl -s -X POST http://localhost:8000/investigate \
+  -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"prompt\": \"What is 10 + 15? Just the number.\", \"thread_id\": \"$THREAD_ID\"}")
 
@@ -34,6 +37,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "Test 2: Follow-up Query (Session Continuity)"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 RESULT2=$(curl -s -X POST http://localhost:8000/investigate \
+  -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"prompt\": \"Subtract 5 from that\", \"thread_id\": \"$THREAD_ID\"}")
 
@@ -57,6 +61,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "3a) Starting long task in background..."
 
 curl -s -X POST http://localhost:8000/investigate \
+  -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"prompt\": \"Write a comprehensive 10,000 word essay about the evolution of artificial intelligence from Alan Turing to modern large language models. Include specific dates, breakthroughs, and key researchers.\", \"thread_id\": \"$THREAD_ID\"}" \
   > /tmp/long_task.txt &
@@ -67,6 +72,7 @@ echo "3b) Waiting 4 seconds then interrupting..."
 sleep 4
 
 INTERRUPT=$(curl -s -X POST http://localhost:8000/interrupt \
+  -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"thread_id\": \"$THREAD_ID\"}")
 
@@ -87,6 +93,7 @@ echo "3c) Sending new message after interrupt..."
 sleep 2
 
 RESULT3=$(curl -s -X POST http://localhost:8000/investigate \
+  -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"prompt\": \"What was the last number we calculated before I interrupted? (It was 20)\", \"thread_id\": \"$THREAD_ID\"}")
 

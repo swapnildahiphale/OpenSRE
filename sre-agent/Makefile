@@ -90,6 +90,7 @@ dev-logs: ## 📊 View server and router logs
 test-local-server: ## 📊 Run quick E2E test against local server
 	@echo "🧪 Testing local server..."
 	@curl -s -X POST http://localhost:8000/investigate \
+		-H "Authorization: Bearer $$INVESTIGATE_AUTH_TOKEN" \
 		-H "Content-Type: application/json" \
 		-d '{"prompt": "What is 2+2?"}' | head -20
 	@echo ""

@@ -4,6 +4,8 @@
 
 set -e
 
+: "${INVESTIGATE_AUTH_TOKEN:?export the same INVESTIGATE_AUTH_TOKEN the agent uses}"
+
 # Namespace for production deployment (server + sandboxes in same namespace)
 NAMESPACE="opensre-prod"
 
@@ -45,6 +47,7 @@ sleep 2
 echo "Test 2: New Investigation"
 echo "-------------------------"
 RESPONSE=$(curl -s -X POST "http://$PROD_URL/investigate" \
+    -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
     -H "Content-Type: application/json" \
     -d '{"prompt": "What is 7 * 8?"}')
 
@@ -84,6 +87,7 @@ echo "--------------------------"
 SANDBOX_CREATED=$(kubectl get sandbox "$SANDBOX_NAME" -n $NAMESPACE -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null)
 
 RESPONSE=$(curl -s -X POST "http://$PROD_URL/investigate" \
+    -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
     -H "Content-Type: application/json" \
     -d "{\"prompt\": \"What is 100 + 250?\", \"thread_id\": \"$THREAD_ID\"}")
 
@@ -109,6 +113,7 @@ sleep 5
 echo "Test 4: Concurrent Investigation"
 echo "---------------------------------"
 RESPONSE=$(curl -s -X POST "http://$PROD_URL/investigate" \
+    -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
     -H "Content-Type: application/json" \
     -d '{"prompt": "What is 15 * 4?"}')
 

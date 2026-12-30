@@ -47,35 +47,48 @@ if [ "$SKIP_CLUSTER" != "true" ]; then
     echo ""
 fi
 
+# Prefer the root .env, then sre-agent/.env
+if [ -f "../.env" ]; then
+    echo "  Using root .env file"
+    ENV_FILE="../.env"
+elif [ -f ".env" ]; then
+    echo "  Using sre-agent/.env file"
+    ENV_FILE=".env"
+else
+    echo "❌ .env file not found!"
+    echo ""
+    echo "Copy .env.example to .env in the repo root and set at least:"
+    echo "  ANTHROPIC_API_KEY=sk-ant-..."
+    echo "  INVESTIGATE_AUTH_TOKEN=...   # openssl rand -hex 32"
+    echo "  SANDBOX_TOKEN_SECRET=...     # openssl rand -hex 32"
+    echo ""
+    exit 1
+fi
+
+source "$ENV_FILE"
+
+if [ -z "$INVESTIGATE_AUTH_TOKEN" ] || [ "${#SANDBOX_TOKEN_SECRET}" -lt 32 ] || \
+   [ "$INVESTIGATE_AUTH_TOKEN" = "$SANDBOX_TOKEN_SECRET" ]; then
+    echo "❌ $ENV_FILE needs INVESTIGATE_AUTH_TOKEN and a different SANDBOX_TOKEN_SECRET (32+ characters)."
+    echo "   Generate each with: openssl rand -hex 32"
+    exit 1
+fi
+
 # Step 2: Install Sandbox Router
 echo "2️⃣  Building and deploying Sandbox Router..."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-# Clone/update agent-sandbox repo
-if [ ! -d "$HOME/.cache/agent-sandbox" ]; then
-    echo "Cloning agent-sandbox repo..."
-    git clone https://github.com/kubernetes-sigs/agent-sandbox.git "$HOME/.cache/agent-sandbox"
-else
-    echo "Updating agent-sandbox repo..."
-    cd "$HOME/.cache/agent-sandbox" && git pull && cd - >/dev/null
-fi
+kubectl create secret generic opensre-jwt-secret \
+    --from-literal=INVESTIGATE_AUTH_TOKEN="${INVESTIGATE_AUTH_TOKEN}" \
+    --from-literal=SANDBOX_TOKEN_SECRET="${SANDBOX_TOKEN_SECRET}" \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
-# Build router image
-echo "Building router image..."
-cd "$HOME/.cache/agent-sandbox/clients/python/agentic-sandbox-client/sandbox-router"
-docker build -t sandbox-router:local . >/dev/null 2>&1
-cd - >/dev/null
+docker build -q -f sandbox-router/Dockerfile -t sandbox-router:kind .
+kind load docker-image sandbox-router:kind --name opensre
 
-# Load into Kind
-echo "Loading into Kind..."
-kind load docker-image sandbox-router:local --name opensre
-
-# Deploy router
-kubectl apply -f k8s/sandbox_router.yaml
-
-# Patch for local development (use local image, not ECR)
-kubectl set image deployment/sandbox-router-deployment router=sandbox-router:local
-kubectl patch deployment sandbox-router-deployment -p '{"spec":{"template":{"spec":{"imagePullSecrets":[],"containers":[{"name":"router","imagePullPolicy":"IfNotPresent"}]}}}}'
+sed 's|IMAGE_PLACEHOLDER|sandbox-router:kind|' sandbox-router/sandbox_router.yaml | kubectl apply -f -
+# Pick up a rebuilt image or changed secret when setup is re-run
+kubectl rollout restart deployment/sandbox-router-deployment
 kubectl rollout status deployment/sandbox-router-deployment --timeout=60s
 
 echo "✅ Sandbox Router deployed"
@@ -92,25 +105,6 @@ echo ""
 # Step 4: Create secrets
 echo "4️⃣  Creating secrets..."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-# Look for .env file - prefer root .env (has real credentials), fallback to local
-if [ -f "../.env" ]; then
-    echo "  Using root .env file"
-    ENV_FILE="../.env"
-elif [ -f ".env" ]; then
-    echo "  Using local .env file"
-    ENV_FILE=".env"
-else
-    echo "❌ .env file not found!"
-    echo ""
-    echo "Create .env in the repo root with:"
-    echo "  ANTHROPIC_API_KEY=sk-ant-..."
-    echo "  CORALOGIX_API_KEY=..."
-    echo ""
-    exit 1
-fi
-
-source "$ENV_FILE"
 
 # Check for at least one LLM API key (or allow none for local models)
 if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$GEMINI_API_KEY" ] && [ -z "$OPENAI_API_KEY" ]; then
