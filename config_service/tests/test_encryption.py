@@ -3,15 +3,13 @@
 import os
 
 import pytest
+from cryptography.fernet import Fernet
 
 
 @pytest.fixture(autouse=True)
 def set_encryption_key():
     """Set encryption key for tests."""
-    # Use a test-specific key
-    os.environ["ENCRYPTION_KEY"] = (
-        "test-key-for-encryption-must-be-at-least-32-bytes-long-for-fernet"
-    )
+    os.environ["ENCRYPTION_KEY"] = Fernet.generate_key().decode()
     yield
     os.environ.pop("ENCRYPTION_KEY", None)
 
@@ -168,7 +166,7 @@ def test_encryption_service_initialization_error():
 
     from src.crypto import EncryptionError, EncryptionService
 
-    with pytest.raises(EncryptionError, match="ENCRYPTION_KEY or TOKEN_PEPPER"):
+    with pytest.raises(EncryptionError, match="ENCRYPTION_KEY must be set"):
         EncryptionService()
 
 
