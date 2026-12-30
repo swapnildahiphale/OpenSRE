@@ -67,9 +67,10 @@ fi
 
 source "$ENV_FILE"
 
-if [ -z "$INVESTIGATE_AUTH_TOKEN" ] || [ "${#SANDBOX_TOKEN_SECRET}" -lt 32 ] || \
+# The router exits at startup with shorter values, including the .env.example placeholder
+if [ "${#INVESTIGATE_AUTH_TOKEN}" -lt 32 ] || [ "${#SANDBOX_TOKEN_SECRET}" -lt 32 ] || \
    [ "$INVESTIGATE_AUTH_TOKEN" = "$SANDBOX_TOKEN_SECRET" ]; then
-    echo "❌ $ENV_FILE needs INVESTIGATE_AUTH_TOKEN and a different SANDBOX_TOKEN_SECRET (32+ characters)."
+    echo "❌ $ENV_FILE needs INVESTIGATE_AUTH_TOKEN and SANDBOX_TOKEN_SECRET: 32+ characters each, and different."
     echo "   Generate each with: openssl rand -hex 32"
     exit 1
 fi

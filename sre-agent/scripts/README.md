@@ -17,7 +17,7 @@ First-time setup for local development environment.
 - Creates Kind cluster with agent-sandbox controller
 - Builds and deploys this repo's Sandbox Router (`sandbox-router/`)
 - Deploys Service Patcher
-- Creates Kubernetes secrets from `.env` (`INVESTIGATE_AUTH_TOKEN` and `SANDBOX_TOKEN_SECRET` are required)
+- Creates Kubernetes secrets from `.env` (`INVESTIGATE_AUTH_TOKEN` and `SANDBOX_TOKEN_SECRET` are required: 32+ characters each, and different)
 - Deploys sandbox template
 
 **Usage**:
