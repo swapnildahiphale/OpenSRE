@@ -361,7 +361,7 @@ def test_execute_reports_auth_error_clearly(manager, monkeypatch):
     monkeypatch.setattr(sm.requests, "post", MagicMock(return_value=reply(403)))
     sandbox = sm.SandboxInfo(  # pragma: allowlist secret
         name="investigation-t1", thread_id="t1", created_at=None
-    )  # pragma: allowlist secret
+    )
     with pytest.raises(sm.SandboxAuthError, match="SANDBOX_TOKEN_SECRET"):
         manager.execute_in_sandbox(sandbox, "hi")
     with pytest.raises(sm.SandboxInterruptError, match="SANDBOX_TOKEN_SECRET"):
@@ -439,7 +439,7 @@ def test_lost_claim_is_not_blamed_on_the_keys(manager, monkeypatch):
     monkeypatch.setattr(sm.requests, "post", MagicMock(return_value=reply(403, NOT_CLAIMED)))
     sandbox = sm.SandboxInfo(  # pragma: allowlist secret
         name="claim-t1", thread_id="t1", created_at=None
-    )  # pragma: allowlist secret
+    )
     with pytest.raises(sm.SandboxNotClaimedError, match="container restarted") as error:
         manager.execute_in_sandbox(sandbox, "hi")
     assert "SANDBOX_TOKEN_SECRET" not in str(error.value)
