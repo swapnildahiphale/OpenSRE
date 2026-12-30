@@ -128,34 +128,15 @@ class AdminPrincipal:
 def authenticate_admin_request(
     authorization: str = Header(default=""),
     x_admin_token: str = Header(default="", alias="X-Admin-Token"),
-    x_internal_service: str = Header(default="", alias="X-Internal-Service"),
 ) -> AdminPrincipal:
     """Authenticate an admin request.
 
     Checks in order:
-    0. Internal service header (for agent service to record runs)
     1. Global super-admin token (ADMIN_TOKEN env var) - can access all orgs
     2. Org admin token (from RDS) - scoped to specific org
     3. OIDC JWT
     """
     mode = os.getenv("ADMIN_AUTH_MODE", "token")  # token|oidc|both
-
-    # 0) Internal service header for agent service
-    internal_secret = os.getenv("INTERNAL_SERVICE_SECRET", "")
-    if x_internal_service and (
-        x_internal_service == "agent"
-        or (
-            internal_secret
-            and secrets.compare_digest(x_internal_service, internal_secret)
-        )
-    ):
-        return AdminPrincipal(
-            auth_kind="internal_service",
-            subject=f"service:{x_internal_service}",
-            email=None,
-            claims={},
-            org_id=None,
-        )
 
     # Gather candidate token string
     raw = ""

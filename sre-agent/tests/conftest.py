@@ -15,6 +15,8 @@ import pytest
 # flaky. load_dotenv() does not override variables that are already set, and
 # conftest is imported before any test module, so setting this here wins.
 os.environ["OBSERVABILITY_BACKEND"] = "none"
+os.environ.setdefault("INTERNAL_SERVICE_SECRET", "unit-test-internal-secret")  # pragma: allowlist secret
+os.environ.setdefault("INVESTIGATE_AUTH_TOKEN", "unit-test-investigate-token")  # pragma: allowlist secret
 
 # Add sre-agent root to sys.path so local modules (config, agent, events, ...) are importable
 SRE_AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

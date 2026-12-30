@@ -29,6 +29,9 @@ CONFIG_BASE = os.getenv("CONFIG_BASE", "http://localhost:8080")
 # Episodes are stored under the agent's tenant id (OPENSRE_TENANT_ID; "local" in
 # the simple-mode POC), not "default". Query the same org the finalizer writes to.
 ORG_ID = os.getenv("OPENSRE_TENANT_ID", "local")
+INTERNAL_SECRET = os.getenv(  # pragma: allowlist secret
+    "INTERNAL_SERVICE_SECRET", "opensre-local-internal-auth-dev-token"
+)
 
 
 def test_health_simple_mode():
@@ -85,7 +88,7 @@ def test_investigate_streams_events_and_stores_episode():
     stats_r = httpx.get(
         f"{CONFIG_BASE}/api/v1/internal/episodes/stats",
         params={"org_id": ORG_ID},
-        headers={"X-Internal-Service": "sre-agent"},
+        headers={"X-Internal-Service": INTERNAL_SECRET},  # pragma: allowlist secret
         timeout=15,
     )
     # Episode endpoint may not exist yet — treat 404 as a soft skip rather than fail

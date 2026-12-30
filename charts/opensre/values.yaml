@@ -146,6 +146,10 @@ externalSecrets:
       secretName: opensre-jwt-secret
       secretKey: JWT_SECRET
       remoteRefKey: opensre/prod/jwt_secret
+      internalServiceSecretKey: INTERNAL_SERVICE_SECRET
+      internalServiceSecretRemoteRefKey: opensre/prod/internal_service_secret
+      investigateAuthTokenKey: INVESTIGATE_AUTH_TOKEN
+      investigateAuthTokenRemoteRefKey: opensre/prod/investigate_auth_token
     # Shared Anthropic API key for free trials
     sharedAnthropicKey:
       enabled: false

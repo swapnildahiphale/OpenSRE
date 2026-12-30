@@ -4,8 +4,6 @@ These endpoints are not exposed externally and use internal auth.
 """
 
 import json
-import os
-import secrets
 import uuid as uuid_lib
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -25,16 +23,12 @@ from src.db.models import (
     SlackApp,
     SlackInstallation,
 )
+from src.api.internal_auth import require_internal_org_scope, require_internal_service
 from src.db.session import get_db
 
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/api/v1/internal", tags=["internal"])
-
-# Internal service-to-service auth token.
-# In production, set via K8s Secret (shared between orchestrator, slack-bot, sre-agent).
-# If unset, auth check is header-presence-only (local dev with `make dev`).
-_INTERNAL_SERVICE_SECRET = os.getenv("INTERNAL_SERVICE_SECRET", "")
 
 # Priority order for routing identifiers (highest priority first)
 ROUTING_PRIORITY = [
@@ -47,23 +41,6 @@ ROUTING_PRIORITY = [
     "incidentio_alert_source_ids",
     "services",
 ]
-
-
-def require_internal_service(
-    x_internal_service: str = Header(default="", alias="X-Internal-Service"),
-) -> str:
-    """Validate internal service header.
-
-    In production (INTERNAL_SERVICE_SECRET set), verifies the header value
-    matches the shared secret. In local dev (unset), only checks presence.
-    """
-    if not x_internal_service:
-        raise HTTPException(status_code=401, detail="Missing internal service header")
-    if _INTERNAL_SERVICE_SECRET and not secrets.compare_digest(
-        x_internal_service, _INTERNAL_SERVICE_SECRET
-    ):
-        raise HTTPException(status_code=403, detail="Invalid internal service token")
-    return x_internal_service
 
 
 class AgentRunCreateRequest(BaseModel):
@@ -856,7 +833,7 @@ def get_integration_credentials(
     org_id: str,
     integration_id: str,
     session: Session = Depends(get_db),
-    service: str = Depends(require_internal_service),
+    scoped_org: str = Depends(require_internal_org_scope),
 ):
     """
     Return decrypted credentials for an integration.
@@ -887,10 +864,10 @@ def get_integration_credentials(
         )
 
     logger.info(
-        "credentials_fetched",
-        org_id=org_id,
+        "integration_credentials_read",
+        org_id=scoped_org,
         integration_id=integration_id,
-        service=service,
+        caller="internal_service",
     )
 
     return {
@@ -2155,6 +2132,7 @@ def get_slack_app(
     app = session.query(SlackApp).filter(SlackApp.slug == slug).first()
     if not app:
         raise HTTPException(status_code=404, detail=f"Slack app '{slug}' not found")
+    logger.info("slack_app_credentials_read", slug=slug, caller="internal_service")  # pragma: allowlist secret
     return _slack_app_to_response(app)
 
 

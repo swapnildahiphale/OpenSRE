@@ -11,6 +11,17 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from src.api.routes.internal import router as internal_router
+
+_TEST_INTERNAL_SECRET = "test-internal-shared-secret"  # pragma: allowlist secret
+
+
+@pytest.fixture(autouse=True)
+def _internal_service_secret(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_SECRET", _TEST_INTERNAL_SECRET)  # pragma: allowlist secret
+
+
+def _internal_headers() -> dict[str, str]:
+    return {"X-Internal-Service": _TEST_INTERNAL_SECRET}  # pragma: allowlist secret
 from src.db import repository
 from src.db.models import AgentRun
 from src.db.session import get_db
@@ -137,7 +148,7 @@ def internal_client(db_session):
 def test_internal_finalize_running_for_thread(internal_client):
     resp = internal_client.post(
         "/api/v1/internal/agent-runs/finalize-running-for-thread",
-        headers={"X-Internal-Service": "sre-agent"},
+        headers=_internal_headers(),
         json={
             "correlation_id": "t1",
             "org_id": "local",

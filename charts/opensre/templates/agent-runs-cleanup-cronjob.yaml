@@ -33,7 +33,7 @@ spec:
                   # Check stale count first (for logging)
                   echo "$(date -Iseconds) Checking stale run count..."
                   curl -sf \
-                    -H "X-Internal-Service: cleanup-cronjob" \
+                    -H "X-Internal-Service: ${INTERNAL_SERVICE_SECRET}" \  # pragma: allowlist secret
                     "${CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/stale-count?max_age_seconds=${MAX_AGE_SECONDS}" || true
 
                   # Perform cleanup
@@ -41,7 +41,7 @@ spec:
                   RESULT=$(curl -sf \
                     -X POST \
                     -H "Content-Type: application/json" \
-                    -H "X-Internal-Service: cleanup-cronjob" \
+                    -H "X-Internal-Service: ${INTERNAL_SERVICE_SECRET}" \  # pragma: allowlist secret
                     -d "{\"max_age_seconds\": ${MAX_AGE_SECONDS}}" \
                     "${CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/cleanup-stale")
 
@@ -51,7 +51,7 @@ spec:
                   echo "$(date -Iseconds) Cleaning up expired session cache..."
                   SESSION_RESULT=$(curl -sf \
                     -X DELETE \
-                    -H "X-Internal-Service: cleanup-cronjob" \
+                    -H "X-Internal-Service: ${INTERNAL_SERVICE_SECRET}" \  # pragma: allowlist secret
                     "${CONFIG_SERVICE_URL}/api/v1/internal/session-cache/expired?max_age_hours=72" || echo '{"error": "failed"}')
                   echo "$(date -Iseconds) Session cache cleanup: ${SESSION_RESULT}"
 
@@ -61,6 +61,13 @@ spec:
                   value: {{ .Values.global.configService.url | quote }}
                 - name: MAX_AGE_SECONDS
                   value: {{ .Values.services.agent.cleanup.maxAgeSeconds | quote }}
+                {{- if .Values.externalSecrets.contract.jwtSecret.enabled }}
+                - name: INTERNAL_SERVICE_SECRET  # pragma: allowlist secret
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
+                      key: {{ .Values.externalSecrets.contract.jwtSecret.internalServiceSecretKey | default "INTERNAL_SERVICE_SECRET" }}  # pragma: allowlist secret
+                {{- end }}
               resources:
                 requests:
                   cpu: "10m"

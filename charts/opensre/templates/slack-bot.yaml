@@ -73,6 +73,11 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
                   key: {{ .Values.externalSecrets.contract.jwtSecret.investigateAuthTokenKey | default "INVESTIGATE_AUTH_TOKEN" }}
+            - name: INTERNAL_SERVICE_SECRET  # pragma: allowlist secret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
+                  key: {{ .Values.externalSecrets.contract.jwtSecret.internalServiceSecretKey | default "INTERNAL_SERVICE_SECRET" }}  # pragma: allowlist secret
             # Config Service (for multi-tenancy)
             - name: CONFIG_SERVICE_URL
               value: {{ required "global.configService.url is required" .Values.global.configService.url | quote }}

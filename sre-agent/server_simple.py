@@ -141,8 +141,9 @@ os.environ.setdefault("CLAUDE_CONFIG_DIR", "/data/agent-sessions")
 # Agent run persistence helpers (best-effort; never raise)
 # ---------------------------------------------------------------------------
 
+from internal_http import internal_service_headers
+
 _CONFIG_SERVICE_URL = os.getenv("CONFIG_SERVICE_URL", "http://config-service:8080")
-_INTERNAL_HEADERS = {"X-Internal-Service": "sre-agent"}
 _ORG_ID = os.getenv("OPENSRE_TENANT_ID", "local")
 _TEAM_NODE_ID = os.getenv("OPENSRE_TEAM_ID", "default")
 
@@ -235,7 +236,7 @@ def _create_agent_run(
         resp = httpx.post(
             f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-runs",
             json=body,
-            headers=_INTERNAL_HEADERS,
+            headers=internal_service_headers(),
             timeout=5.0,
         )
         resp.raise_for_status()
@@ -259,7 +260,7 @@ def _finalize_running_rows_for_thread(thread_id: str) -> None:
                 "status": "interrupted",
                 "error_message": "Superseded by new turn",
             },
-            headers=_INTERNAL_HEADERS,
+            headers=internal_service_headers(),
             timeout=5.0,
         )
         resp.raise_for_status()
@@ -313,7 +314,7 @@ def _complete_agent_run(
         resp = httpx.patch(
             f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/{run_id}",
             json=body,
-            headers=_INTERNAL_HEADERS,
+            headers=internal_service_headers(),
             timeout=5.0,
         )
         resp.raise_for_status()
@@ -328,7 +329,7 @@ def _persist_tool_call(run_id: str, tc: dict) -> None:
         resp = httpx.post(
             f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/{run_id}/tool-calls",
             json={"run_id": run_id, "tool_calls": [tc]},
-            headers=_INTERNAL_HEADERS,
+            headers=internal_service_headers(),
             timeout=5.0,
         )
         resp.raise_for_status()
@@ -430,7 +431,7 @@ def _flush_thoughts(run_id: str, thoughts: list) -> None:
         resp = httpx.put(
             f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/{run_id}/thoughts",
             json={"thoughts": thoughts},
-            headers=_INTERNAL_HEADERS,
+            headers=internal_service_headers(),
             timeout=5.0,
         )
         resp.raise_for_status()
@@ -446,7 +447,7 @@ def _persist_sdk_session_id(run_id: str, sdk_session_id: str) -> None:
         resp = httpx.put(
             f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/{run_id}/sdk-session",
             json={"sdk_session_id": sdk_session_id},
-            headers=_INTERNAL_HEADERS,
+            headers=internal_service_headers(),
             timeout=5.0,
         )
         resp.raise_for_status()
@@ -467,7 +468,7 @@ def _lookup_latest_sdk_session_id(thread_id: str) -> Optional[str]:
                 "org_id": org_id,
                 "team_node_id": team_node_id,
             },
-            headers=_INTERNAL_HEADERS,
+            headers=internal_service_headers(),
             timeout=5.0,
         )
         resp.raise_for_status()
@@ -1607,7 +1608,7 @@ async def memory_reextract(request: Request, episode_id: str):
         raise HTTPException(409, "episode has no agent run")
     run = httpx.get(
         f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/{ep.agent_run_id}",
-        headers=_INTERNAL_HEADERS,
+        headers=internal_service_headers(),
         timeout=5.0,
     )
     if run.status_code == 404:
@@ -1620,7 +1621,7 @@ async def memory_reextract(request: Request, episode_id: str):
         raise HTTPException(409, "agent run has no result to summarize")
     tc_resp = httpx.get(
         f"{_CONFIG_SERVICE_URL}/api/v1/internal/agent-runs/{ep.agent_run_id}/tool-calls",
-        headers=_INTERNAL_HEADERS,
+        headers=internal_service_headers(),
         timeout=5.0,
     )
     tool_calls = []
