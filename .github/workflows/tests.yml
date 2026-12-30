@@ -46,6 +46,7 @@ jobs:
         with:
           python-version: "3.11"
       - uses: azure/setup-helm@v4
+      - run: helm repo add graph https://helm.neo4j.com/neo4j  # pragma: allowlist secret
       - run: helm dependency build ../charts/opensre
       - name: Start Neo4j  # pragma: allowlist secret
         run: |
