@@ -134,6 +134,16 @@ class TestCredentialOrgScope:
         body = resp.json()
         assert body["config"]["api_token"] == "pd-secret"
 
+    def test_missing_encryption_key_returns_503(self, credentials_client, monkeypatch):
+        monkeypatch.delenv("ENCRYPTION_KEY", raising=False)
+        client, _ = credentials_client
+        resp = client.get(
+            "/api/v1/internal/credentials/org-a/pagerduty",
+            headers=_internal_headers(org_id="org-a"),
+        )
+        assert resp.status_code == 503
+        assert "Column encryption" in resp.json()["detail"]
+
 
 @pytest.fixture()
 def sdk_session_client():
