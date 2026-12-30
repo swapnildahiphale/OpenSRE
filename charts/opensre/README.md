@@ -60,10 +60,14 @@ Required for the self-hosted-simple profile and any deploy whose agent command i
 | Env | Where | Notes |
 |-----|--------|------|
 | `INVESTIGATE_AUTH_TOKEN` | Agent (**required**), slack-bot, teams-bot, orchestrator (if enabled) | Same value everywhere. ESO: `externalSecrets.contract.jwtSecret` (+ optional `investigateAuthTokenRemoteRefKey`). Self-hosted: key on `opensre-sre-agent-env`. |
-| `SIMPLE_MODE_*_RATE_LIMIT` | Agent only | From `services.agent.simpleModeAuth.rateLimits` in values (rendered by the chart). |
+| `SIMPLE_MODE_*` limits | Agent only | From `services.agent.simpleModeAuth.rateLimits` in values, per team. |
+| `AGENT_CHILD_ENV_ALLOW` | Agent only | From `simpleModeAuth.shellEnvAllow`: integration credentials the agent's shell may read. **Empty by default**, so list the ones your skills need (e.g. `DATADOG_API_KEY`, `VERCEL_TOKEN`). | <!-- pragma: allowlist secret -->
+| `ALLOWED_DOWNLOAD_HOSTS` | Agent only | From `simpleModeAuth.allowedDownloadHosts`: attachment hosts besides Slack's. |
 | `AGENT_TIMEOUT_SECONDS` | Agent | Wall-clock turn cap (`services.agent.simpleModeAuth.investigationTimeout.agentTimeoutSeconds`, [REDACTED] 600). |
 | `AGENT_TURN_TIMEOUT_GRACE_SECONDS` | Agent | Extra simple-mode backstop after that cap so hung streams finalize the run (`investigationTimeout.turnTimeoutGraceSeconds`, [REDACTED] 30). |
 | Team token | Web UI session | Issued by config-service; not stored in Helm values. |
+
+Simple mode supports **one team per deployment**: see [SECURITY.md](../../SECURITY.md#one-team-per-deployment).
 
 If `INVESTIGATE_AUTH_TOKEN` is missing on the agent, startup logs an error and clients get **HTTP 503** (`Service authentication is not configured`).
 
