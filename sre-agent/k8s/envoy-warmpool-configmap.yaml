@@ -2,7 +2,7 @@
 # Uses Lua filter to dynamically read JWT from /tmp/sandbox-jwt
 # This enables pre-warming pods with JWT injection at claim time
 #
-# IMPORTANT: Keep in sync with _create_envoy_configmap() in sandbox_manager.py
+# IMPORTANT: Keep in sync with _render_envoy_config() in sandbox_manager.py
 # The only difference is JWT source: Lua filter (warm pool) vs static header (direct)
 apiVersion: v1
 kind: ConfigMap
@@ -37,7 +37,7 @@ data:
       - name: http_proxy
         address:
           socket_address:
-            address: 0.0.0.0
+            address: 127.0.0.1
             port_value: 8001
         filter_chains:
         - filters:

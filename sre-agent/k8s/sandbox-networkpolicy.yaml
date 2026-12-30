@@ -19,6 +19,13 @@ spec:
             matchLabels:
               app: opensre-agent
               component: server
+        # Only with k8s-gateway, for the router's /gateway routes:
+        # - namespaceSelector:
+        #     matchLabels:
+        #       kubernetes.io/metadata.name: <sandbox namespace>
+        #   podSelector:
+        #     matchLabels:
+        #       opensre.in/isolation: sandbox
       ports:
         - protocol: TCP
           port: 8080
