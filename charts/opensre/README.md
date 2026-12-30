@@ -30,6 +30,7 @@ This chart expects these Kubernetes Secrets (typically created by ESO):
     - `INTERNAL_SERVICE_SECRET` — sent as `X-Internal-Service` on `config-service` `/api/v1/internal/*`
     - `INVESTIGATE_AUTH_TOKEN` — bearer token for `sre-agent` `/investigate` (shared with orchestrator, slack-bot, teams-bot)
     - `JWT_SECRET` — sandbox credential injection (unchanged)
+    - `SANDBOX_TOKEN_SECRET` — sandbox mode only; key for per-sandbox credentials (agent and sandbox-router)
 
 Self-hosted (`externalSecrets.enabled: false`): put `INTERNAL_SERVICE_SECRET` and `ENCRYPTION_KEY` in `opensre-config-service-env`, and both `INTERNAL_SERVICE_SECRET` + `INVESTIGATE_AUTH_TOKEN` in `opensre-sre-agent-env` (see `docs/SELF_HOSTED_SIMPLE_INSTALL.md`). The agent-runs cleanup CronJob reads `INTERNAL_SERVICE_SECRET` from `opensre-config-service-env` in that profile.
 
@@ -197,18 +198,27 @@ helm upgrade --install opensre charts/opensre \
 
 When `services.agent.sandbox.enabled: true`, the agent creates isolated sandbox
 pods and talks to them through the **sandbox router**. Enable the router and
-wire the shared service token:
+provide two secrets, each from `openssl rand -hex 32`:
+
+| Secret key | Held by | Purpose |
+|------------|---------|---------|
+| `INVESTIGATE_AUTH_TOKEN` | Agent, router, agent callers | Authenticates callers to the agent, and the agent to the router |
+| `SANDBOX_TOKEN_SECRET` | Agent, router | Derives a different credential for each sandbox. 32+ characters, must differ from `INVESTIGATE_AUTH_TOKEN` |
+
+Neither value is passed to a sandbox. Both are read from `opensre-jwt-secret` with
+External Secrets, or from `opensre-sre-agent-env` when `externalSecrets.enabled=false`.
+In that profile `JWT_SECRET` also belongs in `opensre-sre-agent-env`.
 
 | Value | Purpose |
 |-------|---------|
 | `services.sandboxRouter.enabled` | Deploy `sandbox-router-svc` |
-| `services.sandboxRouter.networkPolicy.enabled` | Ingress policies: agent → router → sandboxes. Set `false` if the cluster has no NetworkPolicy controller |
-| `services.agent.sandbox.namespace` | Namespace for sandbox pods (router `SANDBOX_NAMESPACE` defaults to this) |
-| `externalSecrets.contract.jwtSecret.investigateAuthTokenKey` | K8s secret key for `INVESTIGATE_AUTH_TOKEN` (sync via ESO or create manually) |
+| `services.sandboxRouter.networkPolicy.enabled` | Ingress policies: agent → router → sandboxes, across namespaces. Rendered only when the router is enabled. Set `false` if the cluster has no NetworkPolicy controller |
+| `services.agent.sandbox.namespace` | Namespace for sandbox pods and the agent's sandbox Role (the release namespace if unset). Must already exist |
+| `externalSecrets.contract.jwtSecret.{investigateAuthTokenKey,sandboxTokenSecretKey}` | Secret keys with External Secrets |
+| `secrets.investigateAuth`, `secrets.sandboxToken` | Secret name and key without External Secrets |
 
-The agent Deployment receives `INVESTIGATE_AUTH_TOKEN` when
-`externalSecrets.enabled` and sandbox mode are on (same secret as orchestrator /
-slack-bot). Render check:
+The agent always receives `INVESTIGATE_AUTH_TOKEN`; the router receives it whenever it is
+enabled. `SANDBOX_TOKEN_SECRET` is added only in sandbox mode. Render check:
 
 ```bash
 helm template opensre charts/opensre \
@@ -216,6 +226,19 @@ helm template opensre charts/opensre \
   --set global.configService.url=http://opensre-config-service:8080 \
   --set externalSecrets.enabled=true
 ```
+
+#### Upgrading to per-sandbox credentials (breaking for sandbox mode)
+
+1. Add `SANDBOX_TOKEN_SECRET` (and `INVESTIGATE_AUTH_TOKEN` if missing) to the secret
+   store. With External Secrets, create `opensre/prod/sandbox_token_secret`, or your
+   `sandboxTokenSecretRemoteRefKey`, **before** upgrading: a missing remote key stops the
+   whole `opensre-jwt-secret` from syncing.
+2. Roll the agent, router and sandbox images together. Old and new versions reject each
+   other's credentials with 403.
+3. Delete sandboxes and warm-pool pods created by the old version; they cannot be
+   reached after the upgrade.
+4. Raw-manifest users: re-apply `sandbox_router.yaml`, the warm-pool template and
+   `k8s/sandbox-networkpolicy.yaml`.
 
 Self-hosted **simple mode** (`values.self-hosted-simple.yaml`) keeps
 `sandboxRouter.enabled: false` and `agent.sandbox.enabled: false` — no router or

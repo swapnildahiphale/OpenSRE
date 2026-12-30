@@ -22,12 +22,14 @@ Override only in a local `my-site.yaml` if you use a private registry.
 
 This install profile runs **simple mode** (`server_simple.py`) with
 `sandboxRouter.enabled: false` and `agent.sandbox.enabled: false`. Investigations
-run in the agent pod, not in gVisor sandboxes, and no sandbox NetworkPolicy or
-`INVESTIGATE_AUTH_TOKEN` wiring is required.
+run in the agent pod, not in gVisor sandboxes, so no sandbox NetworkPolicy or
+`SANDBOX_TOKEN_SECRET` is needed. `INVESTIGATE_AUTH_TOKEN` is still **required**: it
+protects the agent API (see "Required secrets" below).
 
 For isolated sandboxes, use a custom values overlay: enable `services.agent.sandbox`,
-`services.sandboxRouter`, provision `INVESTIGATE_AUTH_TOKEN` in the JWT secret, and
-set `services.sandboxRouter.networkPolicy.enabled` only if your cluster supports
+`services.sandboxRouter`, add `SANDBOX_TOKEN_SECRET` next to `INVESTIGATE_AUTH_TOKEN`
+(in `opensre-sre-agent-env` for this profile, or the JWT secret with External Secrets),
+and set `services.sandboxRouter.networkPolicy.enabled` only if your cluster supports
 NetworkPolicy. See `charts/opensre/README.md` (Sandbox mode).
 
 ## Quick install (generic)

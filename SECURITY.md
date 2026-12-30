@@ -140,6 +140,9 @@ Use this checklist before exposing any OpenSRE deployment beyond a personal lapt
 
 - [ ] **`INTERNAL_SERVICE_SECRET`** set on config-service and every caller of `/api/v1/internal/*` (`X-Internal-Service` header). Generate with `openssl rand -hex 32`.
 - [ ] **`INVESTIGATE_AUTH_TOKEN`** set on sre-agent and callers of `/investigate` (orchestrator, slack-bot, teams-bot). Must match the agent value.
+- [ ] Sandbox mode only: **`SANDBOX_TOKEN_SECRET`** set on sre-agent and sandbox-router, 32+ characters and different from `INVESTIGATE_AUTH_TOKEN`. Neither value may be added to a sandbox pod; each sandbox gets its own derived credential.
+- [ ] Sandbox mode only: a NetworkPolicy controller enforces the sandbox ingress policies, and `services.agent.sandbox.directK8s` stays `false`. When it is on, sandboxes get a Kubernetes token, and any `get pods` permission on it exposes other sandboxes' credentials.
+- [ ] `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV` is unset everywhere outside developer workstations. <!-- pragma: allowlist secret -->
 - [ ] Internal credential reads include **`X-Org-Id`** matching the target org.
 - [ ] Admin token rotated from the auto-generated default before first exposure.
 - [ ] Agent port (8001/8000) not published to `0.0.0.0`; all traffic enters via the proxy.
