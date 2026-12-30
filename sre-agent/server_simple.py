@@ -40,9 +40,20 @@ from report import clean_and_extract
 from tool_output_sanitize import sanitize_tool_end_payload
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=20)  # pragma: allowlist secret
 
 load_dotenv()
+
+if sma.investigate_auth_token():
+    logger.info(  # pragma: allowlist secret
+        "Simple-mode API authentication is enabled "
+        "(config-service team tokens and INVESTIGATE_AUTH_TOKEN service callers)"
+    )
+else:
+    logger.error(
+        "INVESTIGATE_AUTH_TOKEN is not set; protected routes return HTTP 503 "
+        "until the token is configured (see sre-agent README and .env.example)"
+    )
 
 _DEFAULT_SESSIONS_ROOT = "/tmp/sessions"
 RUN_ID_FILENAME = ".opensre_agent_run_id"

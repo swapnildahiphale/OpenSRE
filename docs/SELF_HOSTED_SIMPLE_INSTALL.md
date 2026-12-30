@@ -45,7 +45,10 @@ kubectl create secret generic opensre-sre-agent-env -n opensre \
   --from-literal=CONFIG_SERVICE_URL='http://opensre-config-service:8080' \
   --from-literal=INTERNAL_SERVICE_SECRET="${INTERNAL_SECRET}" \
   --from-literal=INVESTIGATE_AUTH_TOKEN="${INVESTIGATE_TOKEN}" \
-  # ... plus graph database connection literals from values.self-hosted-simple.yaml / site overlay
+  --from-literal=OPENSRE_TENANT_ID='pilot' \
+  --from-literal=OPENSRE_TEAM_ID='pilot' \
+  --from-literal=NEO4J_URI='bolt://opensre-neo4j:7687' \
+  --from-literal=NEO4J_PASSWORD='change-me'
 # opensre-web-ui-env is optional; the chart sets in-cluster service URLs by default.
 
 helm upgrade --install opensre charts/opensre \
@@ -57,19 +60,40 @@ helm upgrade --install opensre charts/opensre \
 
 | Secret | Keys (representative) |
 |--------|------------------------|
-| `opensre-config-service-env` | See the `kubectl create secret` example above (includes shared internal service secret). |
-| `opensre-sre-agent-env` | See the example above (LLM key, graph DB env vars, internal service secret, investigate token). |
+| `opensre-config-service-env` | `DATABASE_URL`, `ADMIN_TOKEN`, `TOKEN_PEPPER`, **`ENCRYPTION_KEY`**, **`INTERNAL_SERVICE_SECRET`**, `IMPERSONATION_JWT_SECRET`, `ADMIN_AUTH_MODE=token`, `TEAM_AUTH_MODE=token` (see example above) |
+| `opensre-sre-agent-env` | `ANTHROPIC_API_KEY`, `CONFIG_SERVICE_URL`, **`INTERNAL_SERVICE_SECRET`**, **`INVESTIGATE_AUTH_TOKEN`** (required), `OPENSRE_TENANT_ID`, `OPENSRE_TEAM_ID`, graph bolt URI and password, `CLAUDE_CONFIG_DIR`, integration vars from `.env` |
+| `opensre-teams-bot-env` | If `teamsBot` is enabled: same **`INVESTIGATE_AUTH_TOKEN`** and **`INTERNAL_SERVICE_SECRET`** as the agent |
 | `opensre-web-ui-env` | Optional; chart sets in-cluster service URLs |
 
 Embedded Postgres password: set `postgresql.auth.password` in site overlay and use the same value in `DATABASE_URL`.
 
-Embedded Neo4j: set `neo4j.neo4j.password` in site overlay; agent `NEO4J_URI=bolt://<neo4j-svc>.<ns>.svc.cluster.local:7687`.
+Embedded graph DB: set password in the site overlay; use the in-cluster bolt service from the chart.
 
 ## Database migrations (embedded Postgres)
 
 `values.self-hosted-simple.yaml` sets `services.configService.migrations.hookEnabled: false` because Helm **hook Jobs** run before the Bitnami Postgres subchart is ready. Migrations instead run as an **initContainer** on config-service (`migrations.enabled: true`, the default).
 
 For external RDS, use chart defaults (`hookEnabled: true`) — see the Migrations section in `charts/opensre/README.md`.
+
+## Simple-mode API authentication
+
+`server_simple.py` protects every route except `/health` and public file proxy paths.
+
+| Caller | Credential |
+|--------|------------|
+| **Web UI** | Team token in `opensre_session_token` cookie (paste at Settings or `POST /api/session/login`). BFF forwards `Authorization: Bearer` to the agent. |
+| **Slack / Teams bots** | `INVESTIGATE_AUTH_TOKEN` on the bot Deployment (must match the agent). |
+| **Scripts / curl** | `INVESTIGATE_AUTH_TOKEN` **or** a team token from config-service. |
+
+Optional rate limits (chart values `services.agent.simpleModeAuth.rateLimits`, or env `SIMPLE_MODE_*`) apply to `POST /investigate` and `POST /memory/search`.
+
+### Upgrading from an unauthenticated simple-mode build
+
+Before upgrading the agent image or chart:
+
+1. Add **`INVESTIGATE_AUTH_TOKEN`** to `opensre-sre-agent-env` (and to bot secrets if used).
+2. Restart the agent. If the variable is missing, the process logs an error at startup and API callers receive **HTTP 503** with `"Service authentication is not configured"` (not an opaque 500).
+3. Issue team tokens for the web UI (below) if operators still use token login.
 
 ## Seed org / team (first install)
 

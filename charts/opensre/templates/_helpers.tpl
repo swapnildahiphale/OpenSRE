@@ -8,4 +8,15 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- end -}}
 
-
+{{/*
+Per-process rate limits for server_simple.py (ignored by server.py / sandbox mode).
+*/}}
+{{- define "opensre.simpleModeRateLimitEnv" -}}
+{{- $rl := .Values.services.agent.simpleModeAuth.rateLimits -}}
+- name: SIMPLE_MODE_INVESTIGATE_RATE_LIMIT
+  value: {{ $rl.investigatePerMinute | quote }}
+- name: SIMPLE_MODE_MEMORY_SEARCH_RATE_LIMIT
+  value: {{ $rl.memorySearchPerMinute | quote }}
+- name: SIMPLE_MODE_RATE_LIMIT_WINDOW_SECONDS
+  value: {{ $rl.windowSeconds | quote }}
+{{- end -}}

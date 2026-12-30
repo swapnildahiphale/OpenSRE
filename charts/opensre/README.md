@@ -39,6 +39,18 @@ Optional (single-tenant/dev):
 - **Agent team token**
   - Set `services.agent.staticTeamToken.enabled=true` and point it at a K8s Secret containing `OPENSRE_TEAM_TOKEN`.
 
+### Simple-mode agent authentication (`server_simple.py`)
+
+Required for the self-hosted-simple profile and any deploy whose agent command is `server_simple.py`:
+
+| Env | Where | Notes |
+|-----|--------|------|
+| `INVESTIGATE_AUTH_TOKEN` | Agent (**required**), slack-bot, teams-bot, orchestrator (if enabled) | Same value everywhere. ESO: `externalSecrets.contract.jwtSecret` (+ optional `investigateAuthTokenRemoteRefKey`). Self-hosted: key on `opensre-sre-agent-env`. |
+| `SIMPLE_MODE_*_RATE_LIMIT` | Agent only | From `services.agent.simpleModeAuth.rateLimits` in values (rendered by the chart). |
+| Team token | Web UI session | Issued by config-service; not stored in Helm values. |
+
+If `INVESTIGATE_AUTH_TOKEN` is missing on the agent, startup logs an error and clients get **HTTP 503** (`Service authentication is not configured`).
+
 Configure the AWS Secrets Manager keys under `externalSecrets.contract.*` in `values.yaml`.
 
 ## Web UI / Agent runs
