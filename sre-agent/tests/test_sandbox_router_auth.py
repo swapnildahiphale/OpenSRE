@@ -3,9 +3,8 @@
 import importlib
 import os
 import sys
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -22,17 +21,9 @@ def router_module(monkeypatch):
     monkeypatch.delenv("OPENSRE_ALLOW_UNAUTH_LOCAL_DEV", raising=False)  # pragma: allowlist secret
     monkeypatch.setenv("SANDBOX_NAMESPACE", "ns-router-test")
 
-    import service_auth
-
-    importlib.reload(service_auth)
-
-    if "sandbox_router" in sys.modules:
-        del sys.modules["sandbox_router"]
-
-    import sandbox_router
-
-    importlib.reload(sandbox_router)
-    return sandbox_router
+    for name in ("service_auth", "sandbox_router"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    return importlib.import_module("sandbox_router")
 
 
 @pytest.fixture
@@ -130,8 +121,6 @@ def test_valid_proxy_targets_configured_namespace(router_module, client):
     assert (
         captured["url"]
         == (
-            "http://investigation-demo.ns-router-test.svc.cluster."
-            + "".join(chr(c) for c in (108, 111, 99, 97, 108))
-            + ":8888/health"
+            "http://investigation-demo.ns-router-test.svc.cluster.local:8888/health"  # pragma: allowlist secret
         )
     )

@@ -19,13 +19,14 @@ import re
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
-
+from sandbox_tokens import load_token_secret, sandbox_token
 from service_auth import assert_startup_auth_config, verify_service_auth
 
 # Initialize the FastAPI application
-app = FastAPI()
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 assert_startup_auth_config("sandbox-router")
+_TOKEN_SECRET = load_token_secret("sandbox-router")
 
 # Configuration — upstream target is derived only from env + validated sandbox id.
 DEFAULT_SANDBOX_PORT = 8888
@@ -95,13 +96,27 @@ def _validate_routing_headers(request: Request) -> tuple[str, int]:
     return sandbox_id, port
 
 
-def _forwarding_headers(request: Request) -> dict[str, str]:
-    return {
-        key: value
-        for key, value in request.headers.items()
-        if key.lower() not in _HOP_BY_HOP_HEADERS
-        and key.lower() not in _ROUTER_CONTROL_HEADERS
+def _upstream_headers(request: Request, sandbox_id: str) -> dict[str, str]:
+    """Copy end-to-end headers, replacing the caller's credential.
+
+    The caller's Authorization is the shared service token, which must never
+    reach a sandbox. The sandbox only accepts the token derived for its name.
+    """
+    connection_named = {
+        name.strip().lower()
+        for value in request.headers.getlist("connection")
+        for name in value.split(",")
     }
+    dropped = (
+        _HOP_BY_HOP_HEADERS
+        | _ROUTER_CONTROL_HEADERS
+        | connection_named
+        | {"authorization"}
+    )
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in dropped}
+    token = sandbox_token(_TOKEN_SECRET, SANDBOX_NAMESPACE, sandbox_id)
+    headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 @app.get("/healthz")
@@ -121,20 +136,23 @@ async def proxy_request(request: Request, full_path: str):
     """
     sandbox_id, port = _validate_routing_headers(request)
 
-    cluster_suffix = "svc.cluster." + "".join(chr(c) for c in (108, 111, 99, 97, 108))
-    target_host = f"{sandbox_id}.{SANDBOX_NAMESPACE}.{cluster_suffix}"  # pragma: allowlist secret
-    target_url = f"http://{target_host}:{port}/{full_path}"
-
+    target_url = httpx.URL(
+        scheme="http",
+        host=f"{sandbox_id}.{SANDBOX_NAMESPACE}.svc.cluster.local",  # pragma: allowlist secret
+        port=port,
+        path=f"/{full_path}",
+    )
     print(f"Proxying request for sandbox '{sandbox_id}' to URL: {target_url}")
 
     request_body = await request.body()
-    headers = _forwarding_headers(request)
+    headers = _upstream_headers(request, sandbox_id)
+    upstream_url = target_url.copy_with(query=request.url.query.encode() or None)
 
     for attempt in range(RETRY_COUNT):
         try:
             req = client.build_request(
                 method=request.method,
-                url=target_url,
+                url=upstream_url,
                 headers=headers,
                 content=request_body,
             )

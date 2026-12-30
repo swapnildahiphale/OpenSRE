@@ -36,11 +36,13 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sandbox_manager import (
+    SandboxAuthError,
     SandboxExecutionError,
     SandboxInfo,
     SandboxInterruptError,
     SandboxManager,
 )
+from service_auth import bearer_token, tokens_match
 
 logger = logging.getLogger(__name__)
 
@@ -76,12 +78,7 @@ def require_service_auth(request: Request) -> None:
             detail="Service authentication is not configured",
         )
 
-    auth_header = request.headers.get("authorization", "")
-    if not auth_header.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
-
-    token = auth_header.split(" ", 1)[1].strip()
-    if not secrets.compare_digest(token, INVESTIGATE_AUTH_TOKEN):
+    if not tokens_match(bearer_token(request), INVESTIGATE_AUTH_TOKEN):
         raise HTTPException(status_code=403, detail="Invalid service token")
 
 
@@ -866,6 +863,9 @@ async def answer_question(request: AnswerRequest):
         response = sandbox_manager.send_answer_to_sandbox(sandbox_info, answers)
         logger.info(f"✅ [ANSWER] Forwarded to sandbox: {response}")
         return {"status": "ok", "thread_id": thread_id}
+    except SandboxAuthError as e:
+        logger.error(f"❌ [ANSWER] {e}")
+        raise HTTPException(502, str(e))
     except SandboxExecutionError as e:
         error_msg = str(e)
         logger.error(f"❌ [ANSWER] Failed to forward to sandbox: {error_msg}")

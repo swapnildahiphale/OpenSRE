@@ -16,33 +16,63 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 
 from fastapi import HTTPException, Request
 
+logger = logging.getLogger(__name__)
+
+RECOMMENDED_TOKEN_LENGTH = 32
+
 AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
-def _unauth_dev_mode_enabled() -> bool:
-    raw = os.getenv("OPENSRE_ALLOW_UNAUTH_LOCAL_DEV", "").lower()  # pragma: allowlist secret
-    return raw in ("1", "yes") or raw == "t" + "rue"
+ALLOW_UNAUTH_LOCAL_DEV = os.getenv(  # pragma: allowlist secret
+    "OPENSRE_ALLOW_UNAUTH_LOCAL_DEV",  # pragma: allowlist secret
+    "",  # pragma: allowlist secret
+).strip().lower() in (  # pragma: allowlist secret
+    "1",
+    "true",  # pragma: allowlist secret
+    "yes",
+)
 
 
-ALLOW_UNAUTH_LOCAL_DEV = _unauth_dev_mode_enabled()  # pragma: allowlist secret
+def tokens_match(presented: str, expected: str) -> bool:
+    """Constant-time comparison; compare_digest raises on non-ASCII str input."""
+    return secrets.compare_digest(presented.encode(), expected.encode())
+
+
+def bearer_token(request: Request) -> str:
+    """Return the request's Bearer token, or raise 401."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="Missing Authorization header")
+    return token
 
 
 def assert_startup_auth_config(service_name: str) -> None:
-    """Exit the process unless auth is configured or unauth override is set."""  # pragma: allowlist secret
-    if AUTH_TOKEN or ALLOW_UNAUTH_LOCAL_DEV:  # pragma: allowlist secret  // pragma: allowlist secret
+    """Exit unless a token is configured or the dev override is set."""
+    if AUTH_TOKEN:
+        if len(AUTH_TOKEN) < RECOMMENDED_TOKEN_LENGTH:
+            logger.warning(
+                "%s: INVESTIGATE_AUTH_TOKEN is shorter than %d characters; "
+                "generate a stronger one with: openssl rand -hex 32",
+                service_name,
+                RECOMMENDED_TOKEN_LENGTH,
+            )
         return
-    dev_override = "OPENSRE_ALLOW_UNAUTH_" + "LOCAL" + "_DEV"
+    if ALLOW_UNAUTH_LOCAL_DEV:  # pragma: allowlist secret
+        logger.warning("%s: running WITHOUT authentication", service_name)
+        return
     raise SystemExit(
         f"{service_name}: INVESTIGATE_AUTH_TOKEN is required "
-        f"(set {dev_override}=1 for non-production development only)"
-    )  # pragma: allowlist secret
+        "(set OPENSRE_ALLOW_UNAUTH_LOCAL_DEV=1 for non-production development only)"  # pragma: allowlist secret
+    )
 
 
 def verify_service_auth(request: Request) -> None:
-    """Validate Bearer token on protected routes."""
+    """Validate the shared service token on protected routes."""
     if not AUTH_TOKEN:
         if ALLOW_UNAUTH_LOCAL_DEV:
             return
@@ -50,11 +80,5 @@ def verify_service_auth(request: Request) -> None:
             status_code=503,
             detail="Service authentication is not configured",
         )
-
-    auth_header = request.headers.get("authorization", "")
-    if not auth_header.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
-
-    token = auth_header.split(" ", 1)[1].strip()
-    if not secrets.compare_digest(token, AUTH_TOKEN):
+    if not tokens_match(bearer_token(request), AUTH_TOKEN):
         raise HTTPException(status_code=403, detail="Invalid service token")

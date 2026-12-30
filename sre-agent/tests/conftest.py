@@ -50,6 +50,12 @@ def simple_mode_investigate_token(monkeypatch):
     monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", TEST_INVESTIGATE_TOKEN)
 
 
+@pytest.fixture(autouse=True)  # pragma: allowlist secret
+def sandbox_credentials_env(monkeypatch):
+    monkeypatch.setenv("SANDBOX_TOKEN_SECRET", "unit-test-sandbox-token-secret-000000")
+    monkeypatch.setenv("SANDBOX_AUTH_TOKEN", "unit-test-sandbox-token")
+
+
 @pytest.fixture
 def service_auth_headers():
     return {"Authorization": f"Bearer {TEST_INVESTIGATE_TOKEN}"}

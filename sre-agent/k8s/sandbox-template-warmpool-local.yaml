@@ -8,26 +8,68 @@ metadata:
   labels:
     app: opensre
     component: warmpool-template
+    # agent-sandbox v0.1.0 copies these labels, not podTemplate's, to pool pods,
+    # so the NetworkPolicy label is needed in both places.
+    opensre.in/isolation: sandbox
 spec:
   podTemplate:
     metadata:
       labels:
         app: opensre-agent
         component: warmpool
+        opensre.in/isolation: sandbox
         warmpool: "true"
     spec:
       # NO gVisor for local testing (Kind doesn't support it)
       # runtimeClassName: gvisor
+
+      automountServiceAccountToken: false
+
+      # Derives this pod's single-use claim token. Only this container sees
+      # SANDBOX_TOKEN_SECRET; it exits before any investigation code runs.
+      initContainers:
+      - name: claim-token
+        image: opensre-agent:dev
+        imagePullPolicy: IfNotPresent
+        command: ["python", "sandbox_tokens.py", "/run/opensre/claim-token"]
+        env:
+        - name: SANDBOX_TOKEN_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: opensre-jwt-secret
+              key: SANDBOX_TOKEN_SECRET
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        volumeMounts:
+        - name: claim-token
+          mountPath: /run/opensre
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true  # pragma: allowlist secret
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
 
       containers:
       # Main agent container
       - name: agent
         image: opensre-agent:dev
         imagePullPolicy: IfNotPresent
+        # The image CMD starts the agent API, not the sandbox server
+        command: ["python", "sandbox_server.py"]
         ports:
         - containerPort: 8888
           name: sandbox
         env:
+        - name: SANDBOX_CLAIM_TOKEN_FILE
+          value: /run/opensre/claim-token
         # Placeholder values - set at claim time via /claim endpoint
         - name: OPENSRE_TENANT_ID
           value: "unclaimed"
@@ -59,6 +101,9 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         volumeMounts:
+        - name: claim-token
+          mountPath: /run/opensre
+          readOnly: true  # pragma: allowlist secret
         # Shared volume for JWT injection (Envoy reads, /claim writes)
         - name: jwt-volume
           mountPath: /tmp
@@ -105,3 +150,6 @@ spec:
       # Shared emptyDir for JWT injection
       - name: jwt-volume
         emptyDir: {}
+      - name: claim-token
+        emptyDir:
+          medium: Memory

@@ -4,7 +4,7 @@ import importlib
 import os
 import sys
 import types
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,40 +13,21 @@ SRE_AGENT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SRE_AGENT_ROOT)
 
 
-def _stub_agent_modules():
-    if "uvicorn" not in sys.modules:
-        sys.modules["uvicorn"] = types.ModuleType("uvicorn")
-
-    agent_mod = types.ModuleType("agent")
-    agent_mod.InteractiveAgentSession = MagicMock
-    agent_mod.create_agent_session = MagicMock(return_value=MagicMock())
-    sys.modules["agent"] = agent_mod
-
-    config_mod = types.ModuleType("config")
-    config_mod.load_team_config = MagicMock(return_value=None)
-    config_mod.TeamConfig = MagicMock  # pragma: allowlist secret
-    sys.modules["config"] = config_mod
-
-    events_mod = types.ModuleType("events")
-    events_mod.StreamEvent = MagicMock
-    events_mod.error_event = MagicMock(return_value=MagicMock(to_sse=lambda: "data: err\n\n"))
-    sys.modules["events"] = events_mod
-
-
 @pytest.fixture
 def sandbox_app(monkeypatch):
-    monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", "sandbox-test-token")  # pragma: allowlist secret
-    monkeypatch.delenv("OPENSRE_ALLOW_UNAUTH_LOCAL_DEV", raising=False)  # pragma: allowlist secret
+    monkeypatch.setenv("SANDBOX_AUTH_TOKEN", "sandbox-test-token")
 
-    for name in ("service_auth", "sandbox_server", "agent", "config", "events"):
-        sys.modules.pop(name, None)
-
-    _stub_agent_modules()
-
-    import sandbox_server
-
-    importlib.reload(sandbox_server)
-    return sandbox_server
+    for name, attrs in {
+        "agent": ("InteractiveAgentSession", "create_agent_session"),
+        "config": ("load_team_config", "TeamConfig"),
+        "events": ("StreamEvent", "error_event"),
+    }.items():
+        stub = types.ModuleType(name)
+        for attr in attrs:
+            setattr(stub, attr, MagicMock())
+        monkeypatch.setitem(sys.modules, name, stub)
+    monkeypatch.delitem(sys.modules, "sandbox_server", raising=False)
+    return importlib.import_module("sandbox_server")
 
 
 @pytest.fixture
@@ -76,9 +57,7 @@ def test_execute_with_valid_token_reaches_handler(client, sandbox_app):
     async def fake_get_or_create(_thread_id):
         return mock_session
 
-    with patch.object(
-        sandbox_app, "get_or_create_session", side_effect=fake_get_or_create
-    ):
+    with patch.object(sandbox_app, "get_or_create_session", side_effect=fake_get_or_create):
         response = client.post(
             "/execute",
             headers={"Authorization": "Bearer sandbox-test-token"},

@@ -46,8 +46,18 @@ spec:
             secretKeyRef:
               name: opensre-jwt-secret
               key: INVESTIGATE_AUTH_TOKEN
+        - name: SANDBOX_TOKEN_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: opensre-jwt-secret
+              key: SANDBOX_TOKEN_SECRET
+        # The router's own namespace. If sandboxes run elsewhere, replace
+        # valueFrom with `value: <sandbox namespace>`; it must match the agent's
+        # SANDBOX_NAMESPACE.
         - name: SANDBOX_NAMESPACE
-          value: opensre-prod
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
         ports:
         - containerPort: 8080
         readinessProbe:
