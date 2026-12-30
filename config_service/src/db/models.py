@@ -673,6 +673,19 @@ class AgentRun(Base):
     )
 
 
+class AgentThread(Base):
+    """The team that owns a conversation thread (``AgentRun.correlation_id``)."""
+
+    __tablename__ = "agent_threads"
+
+    thread_id: Mapped[str] = mapped_column(String(255), primary_key=True)  # pragma: allowlist secret
+    org_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    team_node_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False  # pragma: allowlist secret
+    )
+
+
 class AgentToolCall(Base):
     """
     Individual tool calls within an agent run.

@@ -8,12 +8,14 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from src.core.security import generate_token, hash_token
 from src.db.models import (
     AgentRun,
+    AgentThread,
     ConversationMapping,
     ImpersonationJTI,
     K8sCluster,
@@ -1240,6 +1242,49 @@ def get_latest_sdk_session_id(
     if run is None:
         return None
     return run.sdk_session_id
+
+
+def has_sdk_session(
+    session: Session,
+    *,
+    correlation_id: str,
+    org_id: str,
+    team_node_id: str,
+    sdk_session_id: str,
+) -> bool:
+    """Whether a run of this tenant thread produced ``sdk_session_id``."""
+    query = (
+        select(AgentRun.id)
+        .where(
+            AgentRun.correlation_id == correlation_id,
+            AgentRun.org_id == org_id,
+            AgentRun.team_node_id == team_node_id,
+            AgentRun.sdk_session_id == sdk_session_id,
+        )
+        .limit(1)
+    )
+    return session.execute(query).first() is not None
+
+
+def claim_agent_thread(
+    session: Session, *, thread_id: str, org_id: str, team_node_id: str
+) -> bool:
+    """Make the team the owner of a new thread. False when another team owns it."""
+    thread = session.get(AgentThread, thread_id)
+    if thread is None:
+        thread = AgentThread(
+            thread_id=thread_id, org_id=org_id, team_node_id=team_node_id
+        )
+        try:
+            with session.begin_nested():
+                session.add(thread)
+        except IntegrityError:
+            # Another request claimed it in between.
+            thread = session.get(AgentThread, thread_id)
+    return thread is not None and (thread.org_id, thread.team_node_id) == (
+        org_id,
+        team_node_id,
+    )
 
 
 ABANDON_ERROR_MESSAGE = "Investigation interrupted (session no longer active)"
