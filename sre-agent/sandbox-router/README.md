@@ -30,7 +30,11 @@ Sandboxes cannot call k8s-gateway themselves, because it needs `INTERNAL_SERVICE
 They call `/gateway/internal/execute` and `/gateway/internal/clusters` on the router with a
 second token, signed with `SANDBOX_TOKEN_SECRET` and naming the sandbox's org and an expiry
 (24 hours). The router refuses any other `org_id` and adds the internal secret. That token
-opens no other route.
+opens no other route, and stays valid until it expires even if the sandbox is deleted.
+
+The router logs the sandbox, org and `cluster_id` of each request, never the token. It does
+not know which clusters an org owns: k8s-gateway must check that. See "Remote clusters" in
+`charts/opensre/README.md` before enabling it.
 
 `/healthz` on the router stays unauthenticated for Kubernetes probes.
 

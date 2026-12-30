@@ -234,6 +234,22 @@ helm template opensre charts/opensre \
   --set externalSecrets.enabled=true
 ```
 
+#### agent-sandbox version
+
+The chart does not install the agent-sandbox controller. Use **v0.1.1** (what
+`sre-agent/k8s/setup-kind.sh` installs); it is the oldest release that honours
+`shutdownPolicy: Delete`.
+
+| Version | Direct sandboxes | Warm pool |
+|---------|------------------|-----------|
+| v0.1.0 | Work, but after the TTL the Sandbox and its credentials Secret **stay behind**; only the pod goes | Works, but claims ignore the TTL and never expire |
+| v0.1.1 | Work, cleaned up after the TTL | Works, cleaned up after the TTL |
+| v0.4.6 | Work, cleaned up after the TTL | **Does not bind:** each new conversation waits 60 s, then gets a direct sandbox |
+| v1.0 and later | Not supported: the `v1alpha1` API used here is no longer served | Not supported |
+
+Versions in between are untested. On v0.1.0, delete expired Sandboxes yourself; their
+Secrets go with them.
+
 #### Warm pool
 
 `services.agent.warmPool.enabled` only configures the agent. The pool itself comes from
@@ -260,28 +276,40 @@ With `services.k8sGateway.enabled`, sandboxes reach the gateway through sandbox-
 checks it and adds `INTERNAL_SERVICE_SECRET`, which sandboxes never receive. The router's
 NetworkPolicy then also admits sandbox pods.
 
-The gateway itself is not built from this repository. The chart now passes it
-`INTERNAL_SERVICE_SECRET`; confirm that your gateway image checks `X-Internal-Service`
-against it.
+**Before enabling remote clusters**, confirm that your k8s-gateway image does both of
+these. It is not built from this repository, and the router cannot do them for it:
+
+1. It rejects requests whose `X-Internal-Service` does not match `INTERNAL_SERVICE_SECRET`,
+   which the chart passes to it.
+2. It rejects a `cluster_id` that does not belong to the request's `org_id`. The router
+   checks the org but does not know which clusters an org owns, so without this check a
+   sandbox could run commands on another org's cluster.
+
+Gateway tokens stay valid for 24 hours after they are issued, even if the sandbox is
+deleted earlier. To revoke them sooner, change `SANDBOX_TOKEN_SECRET`, which also
+invalidates every running sandbox. The router logs the sandbox, org and `cluster_id` of
+each gateway request, never the token.
 
 #### Upgrading to per-sandbox credentials (breaking for sandbox mode)
 
 1. Publish agent and sandbox-router images built from this version, and set
    `services.agent.image`, `services.sandboxRouter.image` and the warm-pool template to them.
    Older images do not work with this chart version in sandbox mode.
-2. Add `SANDBOX_TOKEN_SECRET` (and `INVESTIGATE_AUTH_TOKEN` if missing) to the secret
+2. Upgrade the agent-sandbox controller to v0.1.1 if it is v0.1.0; see "agent-sandbox
+   version" above.
+3. Add `SANDBOX_TOKEN_SECRET` (and `INVESTIGATE_AUTH_TOKEN` if missing) to the secret
    store. With External Secrets, create `opensre/prod/sandbox_token_secret`, or your
    `sandboxTokenSecretRemoteRefKey`, **before** upgrading: a missing remote key stops the
    whole `opensre-jwt-secret` from syncing.
-3. If `INVESTIGATE_AUTH_TOKEN` has fewer than 32 characters, replace it on the agent, router
+4. If `INVESTIGATE_AUTH_TOKEN` has fewer than 32 characters, replace it on the agent, router
    and all callers. In sandbox mode the agent and router now exit instead of warning.
-4. Roll the agent, router and sandbox images together. Old and new versions reject each
+5. Roll the agent, router and sandbox images together. Old and new versions reject each
    other's requests with 400 or 403.
-5. Delete sandboxes and warm-pool pods created by the old version; they cannot be
+6. Delete sandboxes and warm-pool pods created by the old version; they cannot be
    reached after the upgrade.
-6. Delete the old per-sandbox ConfigMaps, which contain JWTs:
+7. Delete the old per-sandbox ConfigMaps, which contain JWTs:
    `kubectl -n <sandbox namespace> delete configmap -l component=envoy-config`
-7. Raw-manifest users: re-apply `sandbox_router.yaml`, the warm-pool template and Envoy
+8. Raw-manifest users: re-apply `sandbox_router.yaml`, the warm-pool template and Envoy
    ConfigMap, and `k8s/sandbox-networkpolicy.yaml`. The agent's Role needs `create` on
    `secrets` in the sandbox namespace; it no longer needs access to `configmaps`.
 
