@@ -1,0 +1,15 @@
+# Use when ClusterIP → pod routing is broken (some Kind/kube-proxy setups).
+# Point the agent at the headless router DNS name on port 8080.  # pragma: allowlist secret
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-router-headless
+  namespace: opensre
+spec:
+  clusterIP: None
+  selector:
+    app: sandbox-router
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

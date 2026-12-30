@@ -221,6 +221,17 @@ Self-hosted **simple mode** (`values.self-hosted-simple.yaml`) keeps
 `sandboxRouter.enabled: false` and `agent.sandbox.enabled: false` — no router or
 NetworkPolicy resources are rendered.
 
+**Credential resolver and credential proxy** are required for full sandbox pods
+(Envoy sidecar, per-integration credentials). Those container images and Helm
+templates are not shipped in this repository today. The chart and examples still
+reference them when sandbox mode is enabled; you must supply your own builds or
+registry images before production use. Until then, treat sandbox mode as
+opt-in only — base chart values and self-hosted simple mode leave the router
+and agent sandbox flags off unless you turn them on.
+
+For in-cluster Kind tests without a real credential stack, see `test-infra/kind/`
+(stub services and overlay values; not a supported production layout).
+
 ## Production hardening knobs
 
 This chart supports:

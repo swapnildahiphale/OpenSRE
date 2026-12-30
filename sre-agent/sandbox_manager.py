@@ -49,6 +49,12 @@ def _validate_thread_id(thread_id: str) -> None:
         )
 
 
+def _simple_pod_sandbox_enabled() -> bool:
+    """Kind/dev: single-container sandbox without credential-resolver or Envoy."""
+    flag = os.getenv("OPENSRE_SANDBOX_SIMPLE_POD", "")
+    return flag.lower() in ("1", "on", "yes")  # pragma: allowlist secret
+
+
 def fetch_configured_integrations(jwt_token: str, tenant_id: str, team_id: str) -> str:
     """Fetch configured integrations from credential-resolver.
 
@@ -520,6 +526,119 @@ static_resources:
             if e.status != 404:
                 raise
 
+    def _create_simple_pod_sandbox(  # pragma: allowlist secret
+        self,
+        thread_id: str,
+        tenant_id: str,
+        team_id: str,
+        ttl_hours: float,
+        team_token: Optional[str] = None,
+    ) -> SandboxInfo:  # pragma: allowlist secret
+        """Kind/CI: sandbox_server only (no Envoy); ANTHROPIC_API_KEY from agent env."""  # pragma: allowlist secret
+        sandbox_name = f"investigation-{thread_id}"
+        shutdown_time = (datetime.utcnow() + timedelta(hours=ttl_hours)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+        if not anthropic_key:
+            raise ValueError(
+                "OPENSRE_SANDBOX_SIMPLE_POD requires ANTHROPIC_API_KEY on the agent"
+            )
+        config_service_url = os.getenv(
+            "SANDBOX_CONFIG_SERVICE_URL",
+            os.getenv("CONFIG_SERVICE_URL", "http://127.0.0.1:8080"),
+        )
+        agent_env = [
+            {"name": "OPENSRE_TENANT_ID", "value": tenant_id},
+            {"name": "OPENSRE_TEAM_ID", "value": team_id},
+            {"name": "CONFIG_SERVICE_URL", "value": config_service_url},
+            {"name": "ANTHROPIC_API_KEY", "value": anthropic_key},
+            {
+                "name": "ANTHROPIC_BASE_URL",
+                "value": os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+            },
+            {"name": "THREAD_ID", "value": thread_id},
+            {"name": "SANDBOX_NAME", "value": sandbox_name},
+            {"name": "NAMESPACE", "value": self.namespace},
+        ]
+        if team_token:
+            agent_env.append({"name": "TEAM_TOKEN", "value": team_token})
+        auth_token = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
+        if auth_token:
+            agent_env.append({"name": "INVESTIGATE_AUTH_TOKEN", "value": auth_token})
+
+        sandbox_manifest = {
+            "apiVersion": "agents.x-k8s.io/v1alpha1",
+            "kind": "Sandbox",
+            "metadata": {
+                "name": sandbox_name,
+                "namespace": self.namespace,
+                "labels": {
+                    "app": "opensre",
+                    "thread-id": thread_id,
+                    "managed-by": "opensre-server",
+                },
+            },
+            "spec": {
+                "podTemplate": {
+                    "metadata": {
+                        "labels": {
+                            "app": "opensre-sandbox",
+                            "opensre.in/isolation": "sandbox",
+                            "thread-id": thread_id,
+                        }
+                    },
+                    "spec": {
+                        "automountServiceAccountToken": False,
+                        "containers": [
+                            {
+                                "name": "agent",
+                                "image": self.image,
+                                "imagePullPolicy": "IfNotPresent",
+                                "command": ["python", "sandbox_server.py"],
+                                "ports": [{"containerPort": 8888, "name": "sandbox"}],
+                                "env": agent_env,
+                                "resources": {
+                                    "requests": {"memory": "512Mi", "cpu": "100m"},
+                                    "limits": {"memory": "2Gi", "cpu": "2000m"},
+                                },
+                                "startupProbe": {
+                                    "httpGet": {"path": "/health", "port": 8888},
+                                    "failureThreshold": 30,
+                                    "periodSeconds": 2,
+                                },
+                                "readinessProbe": {
+                                    "httpGet": {"path": "/health", "port": 8888},
+                                    "periodSeconds": 5,
+                                },
+                            }
+                        ],
+                    },
+                },
+                "shutdownPolicy": "Delete",
+                "shutdownTime": shutdown_time,
+                "replicas": 1,
+            },
+        }
+        if os.getenv("DISABLE_GVISOR", "false").lower() != "true":  # pragma: allowlist secret
+            sandbox_manifest["spec"]["podTemplate"]["spec"][
+                "runtimeClassName"
+            ] = "gvisor"
+
+        self.custom_api.create_namespaced_custom_object(
+            group="agents.x-k8s.io",
+            version="v1alpha1",
+            namespace=self.namespace,
+            plural="sandboxes",
+            body=sandbox_manifest,
+        )
+        return SandboxInfo(  # pragma: allowlist secret
+            name=sandbox_name,
+            thread_id=thread_id,
+            created_at=datetime.utcnow(),
+            namespace=self.namespace,
+        )
+
     def create_sandbox(
         self,
         thread_id: str,
@@ -549,6 +668,15 @@ static_resources:
         """
         _validate_thread_id(thread_id)
         sandbox_name = f"investigation-{thread_id}"
+
+        if _simple_pod_sandbox_enabled():
+            return self._create_simple_pod_sandbox(
+                thread_id,
+                tenant_id,
+                team_id,
+                ttl_hours,
+                team_token=team_token,
+            )
 
         # Calculate shutdown time (TTL-based cleanup)
         shutdown_time = (datetime.utcnow() + timedelta(hours=ttl_hours)).strftime(
@@ -1130,6 +1258,9 @@ static_resources:
         local_port = os.getenv("ROUTER_LOCAL_PORT")
         if local_port:
             return f"http://localhost:{local_port}"
+        base_url = os.getenv("SANDBOX_ROUTER_BASE_URL", "").strip()
+        if base_url:
+            return base_url.rstrip("/")
         # Router is deployed in opensre-prod namespace, sandboxes in default
         router_namespace = os.getenv("ROUTER_NAMESPACE", "opensre-prod")
         return f"http://sandbox-router-svc.{router_namespace}.svc.cluster.local:8080"
