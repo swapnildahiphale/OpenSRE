@@ -907,6 +907,9 @@ static_resources:
                 "shutdownPolicy": "Delete",
                 "shutdownTime": shutdown_time,
                 "replicas": 1,
+                # The router finds the pod by this Service. agent-sandbox v0.4.6+ only
+                # creates it on request; older versions ignore the field.
+                "service": True,  # pragma: allowlist secret
             },
         }
 
