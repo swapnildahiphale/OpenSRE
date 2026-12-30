@@ -168,3 +168,15 @@ def test_signed_credential_reads_can_be_required(chart, values):
     name = "INTERNAL_CREDENTIALS_REQUIRE_SIGNED_TOKEN"
     assert name not in _render(chart, values=values).stdout
     assert _render(chart, flag, values=values).stdout.count(name) == 1
+
+
+@pytest.mark.parametrize("values", [None, SIMPLE])
+def test_agent_calls_the_configured_config_service(chart, values):
+    docs = _docs(_render(chart, "externalSecrets.enabled=false", values=values))
+    [agent] = [
+        doc
+        for doc in docs
+        if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "opensre-agent"
+    ]
+    env = agent["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert {"name": "CONFIG_SERVICE_URL", "value": "http://config:8080"} in env
