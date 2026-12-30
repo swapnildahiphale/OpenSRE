@@ -155,6 +155,9 @@ externalSecrets:
       internalServiceSecretRemoteRefKey: opensre/prod/internal_service_secret
       investigateAuthTokenKey: INVESTIGATE_AUTH_TOKEN
       investigateAuthTokenRemoteRefKey: opensre/prod/investigate_auth_token
+      # Sandbox mode only: key for per-sandbox credentials (agent + sandbox-router)
+      sandboxTokenSecretKey: SANDBOX_TOKEN_SECRET
+      sandboxTokenSecretRemoteRefKey: opensre/prod/sandbox_token_secret
     # Shared Anthropic API key for free trials
     sharedAnthropicKey:
       enabled: false
@@ -190,6 +193,10 @@ secrets:
   investigateAuth:
     secretName: ""
     secretKey: INVESTIGATE_AUTH_TOKEN
+  # SANDBOX_TOKEN_SECRET location when externalSecrets.enabled=false (sandbox mode only)
+  sandboxToken:
+    secretName: ""
+    secretKey: SANDBOX_TOKEN_SECRET
 
 # Embedded PostgreSQL (Bitnami subchart). Disabled by default; enable in self-hosted profile.
 postgresql:
@@ -815,7 +822,7 @@ services:
     replicas: 2
     servicePort: 8080
     networkPolicy:
-      enabled: true  # pragma: allowlist secret
+      enabled: true  # Applies only when the router is enabled too; pragma: allowlist secret
     resources:
       requests:
         cpu: "250m"

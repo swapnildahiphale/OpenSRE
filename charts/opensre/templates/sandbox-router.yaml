@@ -39,14 +39,9 @@ spec:
             - containerPort: {{ .Values.services.sandboxRouter.servicePort }}
           env:
             - name: SANDBOX_NAMESPACE
-              value: {{ .Values.services.agent.sandbox.namespace | default .Values.namespace | quote }} {{/* pragma: allowlist secret */}}
-            {{- if .Values.externalSecrets.enabled }}
-            - name: INVESTIGATE_AUTH_TOKEN  {{/* pragma: allowlist secret */}}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
-                  key: {{ .Values.externalSecrets.contract.jwtSecret.investigateAuthTokenKey | default "INVESTIGATE_AUTH_TOKEN" }}
-            {{- end }}
+              value: {{ .Values.services.agent.sandbox.namespace | default .Values.namespace | quote }}  # pragma: allowlist secret
+{{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
+{{- include "opensre.sandboxTokenSecretEnv" . | nindent 12 }}
           readinessProbe:
             httpGet:
               path: /healthz

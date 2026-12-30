@@ -44,3 +44,26 @@ ESO: jwt secret. Self-hosted: opensre-sre-agent-env (optional secrets.investigat
       key: {{ $ia.secretKey | quote }}
 {{- end }}
 {{- end }}
+
+{{/*
+Emit SANDBOX_TOKEN_SECRET, the key that per-sandbox credentials are derived from.
+Agent and sandbox-router only; never add it to a sandbox pod.
+ESO: jwt secret. Self-hosted: opensre-sre-agent-env (optional secrets.sandboxToken override).
+*/}}
+{{- define "opensre.sandboxTokenSecretEnv" -}}
+{{- $st := .Values.secrets.sandboxToken -}}
+{{- $js := .Values.externalSecrets.contract.jwtSecret -}}
+{{- if and .Values.externalSecrets.enabled $js.enabled }}
+- name: SANDBOX_TOKEN_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ $js.secretName | quote }}
+      key: {{ $js.sandboxTokenSecretKey | quote }}
+{{- else if not .Values.externalSecrets.enabled }}
+- name: SANDBOX_TOKEN_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ $st.secretName | default .Values.secrets.sreAgentEnv | quote }}  # pragma: allowlist secret
+      key: {{ $st.secretKey | quote }}
+{{- end }}
+{{- end }}
