@@ -1423,9 +1423,6 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
 
     Runs agent in-process (no sandbox isolation).
     """
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        raise HTTPException(503, "ANTHROPIC_API_KEY not configured")
-
     thread_id = investigate_request.thread_id or f"thread-{uuid.uuid4().hex[:16]}"
     _require_valid_thread_id(thread_id)
     for attachment in investigate_request.file_attachments or []:
@@ -1433,6 +1430,9 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
             validate_download_url(attachment.download_url)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise HTTPException(503, "ANTHROPIC_API_KEY not configured")
 
     caller = _caller_auth(http_request)
     if thread_id in _team_identity_by_thread:
