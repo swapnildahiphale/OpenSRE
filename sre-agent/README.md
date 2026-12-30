@@ -92,7 +92,7 @@ no SDK equivalent and are not configurable.
 - When exceeded, investigation returns partial results with status="incomplete"
 - Set per root agent in **Admin → Configuration → Agents** (config-service hierarchical merge; planner default is 50)
 - **Not** an `.env` variable — `sre-agent` reads `max_turns` only from team config
-- Wall-clock timeout: `AGENT_TIMEOUT_SECONDS` in `docker-compose.yml` (default 600)
+- Wall-clock timeout: `AGENT_TIMEOUT_SECONDS` and simple-mode backstop `AGENT_TURN_TIMEOUT_GRACE_SECONDS` (`docker-compose.yml`, Helm `investigationTimeout`)
 
 ## API
 
