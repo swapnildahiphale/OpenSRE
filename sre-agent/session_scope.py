@@ -130,11 +130,13 @@ def inherited_env_names() -> list[str]:
 
 def log_withheld_credentials() -> None:
     """Tell the operator which integration credentials the agent will not have."""
-    passed = set(inherited_env_names())
+    passed = frozenset(inherited_env_names())
     withheld = sorted(
         name
         for name, value in os.environ.items()
-        if value and name.startswith(_ALLOWED_PREFIXES) and name not in passed
+        if value
+        and name.startswith(_ALLOWED_PREFIXES)
+        and name not in passed | PLATFORM_SECRETS
     )
     if withheld:
         logger.warning(

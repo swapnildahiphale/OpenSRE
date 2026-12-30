@@ -189,3 +189,11 @@ def test_llm_proxy_swaps_the_token_and_limits_paths(scope, local_client, monkeyp
             local_client.get(f"/session/llm/{path}", headers=headers).status_code == 404  # pragma: allowlist secret
         )
     assert len(seen) == 1
+
+
+def test_the_startup_hint_names_only_credentials_that_can_be_listed(monkeypatch, caplog):
+    monkeypatch.setenv("DATADOG_API_KEY", "x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    session_scope.log_withheld_credentials()
+    assert "DATADOG_API_KEY" in caplog.text
+    assert "ANTHROPIC_API_KEY" not in caplog.text
