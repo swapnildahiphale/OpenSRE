@@ -676,7 +676,6 @@ async def _investigate_inner(request: InvestigateRequest):
     # Extract tenant context (defaults for local dev)
     tenant_id = request.tenant_id or os.getenv("DEFAULT_TENANT_ID", "local")
     team_id = request.team_id or os.getenv("DEFAULT_TEAM_ID", "local")
-    team_token = request.team_token or await _mint_team_token(tenant_id, team_id)
 
     def replace_sandbox() -> SandboxInfo:  # pragma: allowlist secret
         jwt_token, _ = get_or_create_session_jwt(thread_id, tenant_id, team_id)
@@ -698,6 +697,8 @@ async def _investigate_inner(request: InvestigateRequest):
         sandbox_info = None  # pragma: allowlist secret
 
     if not sandbox_info:
+        team_token = request.team_token or await _mint_team_token(tenant_id, team_id)
+
         # Get or create session JWT (reuses existing if still valid)
         jwt_token, _ = get_or_create_session_jwt(thread_id, tenant_id, team_id)
 

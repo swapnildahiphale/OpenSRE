@@ -3,6 +3,7 @@
 import asyncio
 import os
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import server_simple
@@ -110,7 +111,9 @@ def test_session_env_reaches_the_cli_options():
     assert session.options.env["TEAM_TOKEN"] == "mine"
 
 
-def test_sandbox_mode_stops_with_a_clear_error_without_a_team_token(monkeypatch):
+@pytest.fixture()
+def sandbox_server(monkeypatch):
+    """server.py with config-service down."""
     monkeypatch.setenv("JWT_SECRET", "unit-test-jwt-secret-0123456789abcdef")
     monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", "unit-test-investigate-token-0123456789")
     monkeypatch.setattr("kubernetes.config.load_incluster_config", lambda: None)
@@ -120,7 +123,28 @@ def test_sandbox_mode_stops_with_a_clear_error_without_a_team_token(monkeypatch)
         raise RuntimeError("connection refused")
 
     monkeypatch.setattr(server, "mint_team_token", refuse)
+    monkeypatch.setattr(server, "sandbox_manager", MagicMock())
+    return server
+
+
+def test_new_sandbox_stops_with_a_clear_error_without_a_team_token(sandbox_server):
+    sandbox_server.sandbox_manager.get_sandbox.return_value = None
     with pytest.raises(HTTPException) as error:
-        asyncio.run(server._mint_team_token("acme", "t1"))
+        asyncio.run(
+            sandbox_server._investigate_inner(
+                sandbox_server.InvestigateRequest(prompt="go", thread_id="t")
+            )
+        )
     assert error.value.status_code == 503
     assert "CONFIG_SERVICE_URL" in error.value.detail
+    sandbox_server.sandbox_manager.create_sandbox.assert_not_called()
+
+
+def test_follow_up_works_while_config_service_is_down(sandbox_server):
+    response = asyncio.run(
+        sandbox_server._investigate_inner(
+            sandbox_server.InvestigateRequest(prompt="go", thread_id="t")
+        )
+    )
+    assert response.status_code == 200
+    sandbox_server.sandbox_manager.reset_sandbox_ttl.assert_called_once()
