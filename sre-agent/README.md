@@ -106,7 +106,7 @@ no SDK equivalent and are not configurable.
 | Team token | UI / per-team API | Validated via config-service `/api/v1/auth/me`; scopes threads and memory. |
 | `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID` | Service token callers | Tenant fallback when using `INVESTIGATE_AUTH_TOKEN`. |
 
-Optional: `SIMPLE_MODE_INVESTIGATE_RATE_LIMIT`, `SIMPLE_MODE_MEMORY_SEARCH_RATE_LIMIT`, `SIMPLE_MODE_RATE_LIMIT_WINDOW_SECONDS`.
+Optional: `SIMPLE_MODE_INVESTIGATE_RATE_LIMIT`, `SIMPLE_MODE_MEMORY_SEARCH_RATE_LIMIT`, `SIMPLE_MODE_RATE_LIMIT_WINDOW_SECONDS`, `AGENT_TIMEOUT_SECONDS`, `AGENT_TURN_TIMEOUT_GRACE_SECONDS` (Helm `services.agent.simpleModeAuth.investigationTimeout`).
 
 ```bash
 python ../config_service/scripts/issue_team_token.py --org-id pilot --team-node-id pilot
