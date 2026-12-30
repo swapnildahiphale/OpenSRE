@@ -106,7 +106,7 @@ no SDK equivalent and are not configurable.
 | Team token | UI / per-team API | Validated via config-service `/api/v1/auth/me`; scopes threads and memory. |
 | `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID` | Service token callers | Tenant fallback when using `INVESTIGATE_AUTH_TOKEN`. |
 
-Optional: `SIMPLE_MODE_INVESTIGATE_RATE_LIMIT`, `SIMPLE_MODE_MEMORY_SEARCH_RATE_LIMIT`, `SIMPLE_MODE_MESSAGE_RATE_LIMIT`, `SIMPLE_MODE_RATE_LIMIT_WINDOW_SECONDS`, `SIMPLE_MODE_MAX_CONCURRENT_INVESTIGATIONS` (all per team), `ALLOWED_DOWNLOAD_HOSTS` (attachment hosts besides Slack's), `AGENT_TIMEOUT_SECONDS`, `AGENT_TURN_TIMEOUT_GRACE_SECONDS` (Helm `services.agent.simpleModeAuth.investigationTimeout`).
+Optional: `SIMPLE_MODE_INVESTIGATE_RATE_LIMIT`, `SIMPLE_MODE_MEMORY_SEARCH_RATE_LIMIT`, `SIMPLE_MODE_MESSAGE_RATE_LIMIT`, `SIMPLE_MODE_RATE_LIMIT_WINDOW_SECONDS`, `SIMPLE_MODE_MAX_CONCURRENT_INVESTIGATIONS` (all per team), `SIMPLE_MODE_SINGLE_TEAM` (refuse every team but `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID`), `AGENT_SESSION_IDLE_SECONDS` (end an idle session after this time, default 60), `ALLOWED_DOWNLOAD_HOSTS` (attachment hosts besides Slack's), `AGENT_TIMEOUT_SECONDS`, `AGENT_TURN_TIMEOUT_GRACE_SECONDS` (Helm `services.agent.simpleModeAuth.investigationTimeout`). <!-- pragma: allowlist secret -->
 
 ```bash
 python ../config_service/scripts/issue_team_token.py --org-id pilot --team-node-id pilot
@@ -116,7 +116,7 @@ python ../config_service/scripts/issue_team_token.py --org-id pilot --team-node-
 
 ### What the agent's shell can use
 
-Each session has its own workspace (`/tmp/sessions/{team hash}/{thread_id}`) and environment (`session_scope.py`). The shell gets no credentials: the Claude CLI and the memory and knowledge-graph skills call `session_api.py` on loopback with a token for that session. Integration credentials reach the shell only when listed in `AGENT_CHILD_ENV_ALLOW`, for example:
+Each session has its own workspace (`/tmp/sessions/{team hash}/{thread_id}`) and environment (`session_scope.py`). The shell gets no credentials: the Claude CLI and the memory, knowledge-graph and remote-cluster skills call `session_api.py` on loopback with a token for that session. Integration credentials reach the shell only when listed in `AGENT_CHILD_ENV_ALLOW`, for example:
 
 ```bash
 AGENT_CHILD_ENV_ALLOW=DATADOG_API_KEY,DATADOG_APP_KEY

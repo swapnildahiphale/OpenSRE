@@ -345,6 +345,10 @@ services:
       shellEnvAllow: []
       # Hosts attachments may be downloaded from, besides Slack's.
       allowedDownloadHosts: []
+      # Refuse every team but OPENSRE_TENANT_ID / OPENSRE_TEAM_ID with HTTP 403.
+      singleTeam: false
+      # An idle session ends after this time; the next message resumes it.
+      sessionIdleSeconds: 60
       # Wall-clock caps for server_simple.py (also read by agent.py receive_messages).
       investigationTimeout:
         agentTimeoutSeconds: 600

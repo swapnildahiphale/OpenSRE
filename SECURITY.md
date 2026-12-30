@@ -81,7 +81,7 @@ Security issues in:
 | Property | Simple-mode behaviour | Production expectation |
 |---|---|---|
 | Transport | Cleartext HTTP (port 8000) | TLS terminated at reverse proxy / ingress |
-| Rate limiting | Per team and per process, in memory (`SIMPLE_MODE_*`); failed logins per client address | Also at the reverse proxy / ingress (e.g. nginx `limit_req`, Caddy, AWS ALB) |
+| Rate limiting | Per team and per process, in memory (`SIMPLE_MODE_*`); refused tokens per client address (a valid token is never blocked) | Also at the reverse proxy / ingress (e.g. nginx `limit_req`, Caddy, AWS ALB) |
 | Request body cap | None | Reverse proxy `client_max_body_size` / ALB max payload |
 | Concurrency | 10 running investigations per team (`SIMPLE_MODE_MAX_CONCURRENT_INVESTIGATIONS`) | Reverse proxy worker limits / API gateway throttling |
 | Process isolation | One OS user for all sessions (no sandbox) | `server.py` + Kubernetes sandboxes |
@@ -94,10 +94,14 @@ The LLM runs shell commands, and a prompt or a log line it reads can steer them.
 | | |
 |---|---|
 | **Enforced per team** | API access, threads (owner stored in config-service), workspaces, transcripts, episodic memory, rate limits. The identity comes from the verified login, never from the request. |
-| **Kept from the agent's shell** | The LLM key, database passwords, service secrets and team tokens. The shell gets a token for its own session that works only from inside the container and only until the session ends. Integration credentials are withheld unless listed in `AGENT_CHILD_ENV_ALLOW`. |
+| **Kept from the agent's shell** | The LLM key, database passwords, service secrets and team tokens. The shell gets a token for its own session that works only from inside the container and only until the session ends: after a hung turn, or `AGENT_SESSION_IDLE_SECONDS` (60) without a message. Commands for remote clusters go through the agent server, which checks that the cluster belongs to the session's org. Integration credentials are withheld unless listed in `AGENT_CHILD_ENV_ALLOW`. |
 | **Not separated** | A shell command can read other running sessions' processes (including their session tokens), workspaces under `/tmp/sessions`, transcripts, and mounted files such as `~/.aws` and `~/.kube`. It can also change the agent's code in `/app`. The knowledge graph and any credential in `AGENT_CHILD_ENV_ALLOW` are shared by all teams. |
 
 Separating these needs an OS user or a sandbox per session, which `server.py` with Kubernetes sandboxes provides.
+
+The agent logs a warning when a second team starts an investigation. `SIMPLE_MODE_SINGLE_TEAM=1` (chart: `simpleModeAuth.singleTeam`) refuses every team but `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID` with HTTP 403.
+
+The server's environment holds the secrets, and the kernel hides it from the shell. A command you start with `docker exec` or `kubectl exec` gets the same environment, and the shell can read it while your command runs. Do not add an `exec` probe to the agent for the same reason: the compose health check uses `/opt/opensre/healthcheck`, which the agent's user can run but not read, and the chart uses HTTP probes. To check a running container: `docker compose exec -T sre-agent /opt/opensre/healthcheck -q -fsS http://127.0.0.1:8000/health`.
 
 ### Recommended setup for self-hosters
 

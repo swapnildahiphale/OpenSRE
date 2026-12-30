@@ -2,15 +2,13 @@
 """
 OpenSRE Investigation Server (Simple Mode)
 
-Runs the agent in-process without K8s sandboxes.
-For local testing and evaluation only - no isolation.
+Runs the agent without K8s sandboxes, for one team per deployment.
 
-⚠️  Security Warning: This mode runs agent directly in the server process.
-    - No filesystem isolation
-    - No network isolation
-    - No resource limits
-    - Use only for trusted prompts on your own machine
-    - For production, use server.py with K8s sandboxes
+⚠️  Security Warning: every session is a process of the same OS user.
+    - The agent's shell gets no platform secret, but it can read the files and
+      session tokens of other sessions. See "One team per deployment" in SECURITY.md
+    - No network isolation and no resource limits per session
+    - For several teams, use server.py with K8s sandboxes
 
 Usage:
     export USE_SIMPLE_MODE=true
@@ -21,6 +19,7 @@ import asyncio
 import datetime
 import functools
 import logging
+import math
 import os
 import secrets
 import time
@@ -47,6 +46,7 @@ from report import clean_and_extract
 from runtime_secrets import (
     describe_unusable_secret,
     get_secret,
+    positive_number,
     redact,
     seal_platform_secrets,
 )
@@ -56,6 +56,7 @@ from session_scope import (
     SessionScope,
     close_session,
     is_valid_thread_id,
+    kill_session_processes,
     log_withheld_credentials,
     open_session,
     workspace_path,
@@ -172,6 +173,13 @@ os.environ["CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"] = "1"
 _CONFIG_SERVICE_URL = os.getenv("CONFIG_SERVICE_URL", "http://config-service:8080")
 _ORG_ID = os.getenv("OPENSRE_TENANT_ID", "local")
 _TEAM_NODE_ID = os.getenv("OPENSRE_TEAM_ID", "default")
+# Refuse every team but the one above.
+_SINGLE_TEAM = os.getenv("SIMPLE_MODE_SINGLE_TEAM", "").strip().lower() in (
+    "1",
+    "true",  # pragma: allowlist secret
+    "yes",
+)
+_teams_served: set[tuple[str, str]] = set()
 
 
 def _thread_tenancy(thread_id: str) -> tuple[str, str]:
@@ -605,6 +613,7 @@ _FILE_TOKEN_TTL_SECONDS = 3600  # 1 hour
 # Thread ID -> background task mapping
 _SHUTDOWN_INTERRUPT_SECONDS = 5.0
 _SESSION_STOP_SECONDS = 15.0
+_SESSION_IDLE_SECONDS = 60
 _background_tasks: Dict[str, asyncio.Task] = {}
 _message_queues: Dict[str, asyncio.Queue] = {}  # Queue for sending prompts
 _response_queues: Dict[str, asyncio.Queue] = {}  # Queue for receiving events
@@ -690,6 +699,8 @@ async def _simple_mode_auth_middleware(request: Request, call_next):
                 fallback_team_id=_TEAM_NODE_ID,
             ),
         )
+        if _SINGLE_TEAM and (ctx.org_id, ctx.team_node_id) != (_ORG_ID, _TEAM_NODE_ID):
+            raise HTTPException(403, "This deployment serves one other team")
         limiter = _rate_limiter_for(request.method, path)
         if limiter is not None:
             limiter.check(ctx.rate_limit_key)
@@ -716,6 +727,13 @@ async def _bootstrap_memory_schema():
             logger.error("%s; calls that need it fail", describe_unusable_secret(name))
     seal_platform_secrets()
     log_withheld_credentials()
+    if _SINGLE_TEAM:
+        logger.info("Only team %s/%s may use this server", _ORG_ID, _TEAM_NODE_ID)  # pragma: allowlist secret
+    else:
+        logger.warning(
+            "Simple mode does not separate the shells of different teams. Serve one team "
+            "per deployment; SIMPLE_MODE_SINGLE_TEAM=1 refuses the others"
+        )
     try:
         _il.ensure_memory_schema()
     except Exception as e:
@@ -819,7 +837,8 @@ async def root():
         "service": "OpenSRE Investigation Server",
         "mode": "simple",
         "version": "0.3.0",
-        "warning": "No isolation - for local testing only",
+        "single_team": _SINGLE_TEAM,
+        "warning": "All sessions share one OS user: serve one team per deployment. See SECURITY.md",
     }
 
 
@@ -954,6 +973,21 @@ async def _load_team_config(team_token: Optional[str]):
     return team_config
 
 
+def _warn_about_another_team(org_id: str, team_node_id: str) -> None:
+    team = (org_id, team_node_id)
+    if team in _teams_served:
+        return
+    _teams_served.add(team)
+    if len(_teams_served) > 1:
+        logger.warning(
+            "%d teams have run investigations in this process (new: %s/%s). Their shells "
+            "can read each other's files and session tokens; use one deployment per team",
+            len(_teams_served),
+            org_id,
+            team_node_id,
+        )
+
+
 async def _stop_session(session) -> None:
     """End the CLI process. Runs in the task that started it, as the SDK requires."""
     try:
@@ -961,6 +995,20 @@ async def _stop_session(session) -> None:
             await session.cleanup()
     except Exception as e:
         logger.error("[BG] could not stop the session cleanly: %r", e)
+
+
+async def _end_session(
+    thread_id: str, session, scope: Optional[SessionScope]
+) -> None:
+    """Revoke the session token and stop the CLI with everything it started."""
+    _active_sessions.pop(thread_id, None)
+    _scope_by_thread.pop(thread_id, None)
+    if scope is not None:
+        close_session(scope)
+    if session is not None and session.client:
+        await _stop_session(session)
+    if scope is not None:
+        await asyncio.to_thread(kill_session_processes, scope.session_token)
 
 
 async def agent_background_task(
@@ -979,16 +1027,25 @@ async def agent_background_task(
     response_queue = _response_queues[thread_id]
     session = None
     scope = None
+    team_config = None
+    idle_seconds = positive_number("AGENT_SESSION_IDLE_SECONDS", _SESSION_IDLE_SECONDS)
 
     try:
-        scope = await _open_scope(thread_id)
-        _scope_by_thread[thread_id] = scope
-        team_config = await _load_team_config(scope.team_token)
-
         while True:
             # Wait for next message
             logger.info(f"[BG] Waiting for message on thread {thread_id}")
-            message = await message_queue.get()
+            try:
+                async with asyncio.timeout(idle_seconds if scope else None):
+                    message = await message_queue.get()
+            except TimeoutError:
+                logger.info(f"[BG] Thread {thread_id} is idle; ending its session")  # pragma: allowlist secret
+                # The next message starts a new session that resumes this one.
+                resume_session_id = (
+                    getattr(session, "session_id", None) or resume_session_id
+                )
+                await _end_session(thread_id, session, scope)
+                session = scope = None
+                continue
 
             if message is None:  # Shutdown signal
                 logger.info(f"[BG] Shutdown signal received for thread {thread_id}")
@@ -1003,8 +1060,15 @@ async def agent_background_task(
             if images:
                 logger.info(f"[BG] Including {len(images)} image(s) in message")
 
-            agent_turn_limit = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
-            turn_grace = int(os.getenv("AGENT_TURN_TIMEOUT_GRACE_SECONDS", "30"))
+            if scope is None:
+                scope = await _open_scope(thread_id)
+                _scope_by_thread[thread_id] = scope
+                team_config = await _load_team_config(scope.team_token)
+
+            agent_turn_limit = math.ceil(positive_number("AGENT_TIMEOUT_SECONDS", 600))
+            turn_grace = positive_number(
+                "AGENT_TURN_TIMEOUT_GRACE_SECONDS", 30, zero_ok=True  # pragma: allowlist secret
+            )
             turn_timeout = agent_turn_limit + turn_grace
             _investigation_slots.hold(
                 thread_id,
@@ -1012,7 +1076,7 @@ async def agent_background_task(
                 turn_timeout + _PENDING_SLOT_SECONDS,
             )
 
-            # First message, or the previous turn hung and its session was stopped.
+            # First message, or the previous session ended (idle, or its turn hung).
             if session is None:
                 session = await _start_interactive_session(
                     thread_id, team_config, resume_session_id
@@ -1188,16 +1252,15 @@ async def agent_background_task(
                 run_success = False
                 run_status = "timeout"
                 run_error_message = format_investigation_timeout_message(
-                    max(1, agent_turn_limit)
+                    agent_turn_limit
                 )
                 await response_queue.put(
                     {"event": "error", "data": {"message": run_error_message}}
                 )
                 # The next message starts a new session that resumes this one.
                 resume_session_id = sdk_session_id or resume_session_id
-                _active_sessions.pop(thread_id, None)
-                await _stop_session(session)
-                session = None
+                hung, session, scope = (session, scope), None, None
+                await _end_session(thread_id, *hung)
 
             if _rid and thought_buffer:
                 await asyncio.to_thread(_flush_thoughts, _rid, thought_buffer)
@@ -1254,15 +1317,10 @@ async def agent_background_task(
         await response_queue.put({"error": str(e)})
     finally:
         _investigation_slots.release(thread_id)
-        _active_sessions.pop(thread_id, None)
         _background_tasks.pop(thread_id, None)
         _message_queues.pop(thread_id, None)
         _response_queues.pop(thread_id, None)
-        _scope_by_thread.pop(thread_id, None)
-        if session is not None and session.client:
-            await _stop_session(session)
-        if scope is not None:
-            close_session(scope)
+        await _end_session(thread_id, session, scope)
         logger.info(f"[BG] Background task ended for thread {thread_id}")
 
 
@@ -1466,6 +1524,7 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
     )
 
     _team_identity_by_thread[thread_id] = (caller.org_id, caller.team_node_id)
+    _warn_about_another_team(caller.org_id, caller.team_node_id)
     if not caller.is_service_token:
         _team_token_by_thread[thread_id] = caller.raw_token
     else:
@@ -1998,10 +2057,8 @@ if __name__ == "__main__":
     print("⚠️  WARNING: Running in SIMPLE MODE (no sandboxes)")
     print("=" * 70)
     print()
-    print("This mode runs the agent directly in the server process.")
-    print("Use only for local testing with trusted prompts.")
-    print()
-    print("For production deployment, use server.py with K8s sandboxes.")
+    print("Sessions share one OS user: serve one team per deployment.")
+    print("For several teams, use server.py with K8s sandboxes.")
     print("=" * 70)
     print()
 

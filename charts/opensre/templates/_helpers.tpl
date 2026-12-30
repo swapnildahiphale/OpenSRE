@@ -34,6 +34,10 @@ What the agent's shell may use beyond its session (server_simple.py only).
   value: {{ join "," $auth.shellEnvAllow | quote }}
 - name: ALLOWED_DOWNLOAD_HOSTS
   value: {{ join "," $auth.allowedDownloadHosts | quote }}
+- name: SIMPLE_MODE_SINGLE_TEAM
+  value: {{ $auth.singleTeam | quote }}
+- name: AGENT_SESSION_IDLE_SECONDS
+  value: {{ $auth.sessionIdleSeconds | quote }}
 {{- end -}}
 
 {{/*

@@ -107,7 +107,7 @@ For external RDS, use chart defaults (`hookEnabled: true`) — see the Migration
 | **Slack / Teams bots** | `INVESTIGATE_AUTH_TOKEN`; the chart reads it from the same Secret as the agent. |
 | **Scripts / curl** | `INVESTIGATE_AUTH_TOKEN` **or** a team token from config-service. |
 
-Simple mode supports **one team per deployment**; [SECURITY.md](../SECURITY.md#one-team-per-deployment) lists what is and is not separated between teams.
+Simple mode supports **one team per deployment**; [SECURITY.md](../SECURITY.md#one-team-per-deployment) lists what is and is not separated between teams. Set `services.agent.simpleModeAuth.singleTeam: true` to refuse every team but the one in `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID` with **HTTP 403**. <!-- pragma: allowlist secret -->
 
 Limits per team (chart values `services.agent.simpleModeAuth.rateLimits`, or env `SIMPLE_MODE_*`) apply to new and follow-up investigations, memory search and re-extraction, messages to a running investigation and answers, and to the number of running investigations. A refused request gets **HTTP 429** with `Retry-After`.
 
