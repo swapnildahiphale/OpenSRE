@@ -44,8 +44,8 @@ spec:
             - name: INVESTIGATE_AUTH_TOKEN  {{/* pragma: allowlist secret */}}
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "externalSecrets.contract.jwtSecret.secretName is required" .Values.externalSecrets.contract.jwtSecret.secretName }}
-                  key: {{ required "externalSecrets.contract.jwtSecret.investigateAuthTokenKey is required" .Values.externalSecrets.contract.jwtSecret.investigateAuthTokenKey }}
+                  name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
+                  key: {{ .Values.externalSecrets.contract.jwtSecret.investigateAuthTokenKey | default "INVESTIGATE_AUTH_TOKEN" }}
             {{- end }}
           readinessProbe:
             httpGet:
