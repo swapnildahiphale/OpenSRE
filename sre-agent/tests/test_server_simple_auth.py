@@ -118,6 +118,17 @@ def test_same_team_thread_queue_message_ok(client, service_auth_headers, monkeyp
     assert resp.status_code == 200
 
 
+def test_investigate_without_token_returns_401_no_run_created(client, monkeypatch):
+    monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", "configured-token")
+    created = []
+    monkeypatch.setattr(
+        server_simple, "_create_agent_run", lambda *a, **k: created.append(1) or "r"
+    )
+    resp = client.post("/investigate", json={"prompt": "hello"})
+    assert resp.status_code == 401
+    assert not created
+
+
 def test_investigate_rate_limit_returns_429(client, service_auth_headers, monkeypatch):
     server_simple._investigate_rate_limiter = sma.SlidingWindowRateLimiter(1, 60)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
