@@ -192,6 +192,8 @@ services:
       - ENABLED_SKILLS=${ENABLED_SKILLS:-}
       # Investigation timeout (seconds; default 600 = 10 minutes)
       - AGENT_TIMEOUT_SECONDS=${AGENT_TIMEOUT_SECONDS:-600}
+      # Simple-mode backstop after AGENT_TIMEOUT_SECONDS so stuck turns finalize runs (SSE error + timeout status)
+      - AGENT_TURN_TIMEOUT_GRACE_SECONDS=${AGENT_TURN_TIMEOUT_GRACE_SECONDS:-30}
       # Durable session store for SDK conversation resume (persistent volume).
       - CLAUDE_CONFIG_DIR=/data/agent-sessions
       # LLM models — direct Anthropic vars from .env

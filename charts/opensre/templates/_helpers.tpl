@@ -20,3 +20,14 @@ Per-process rate limits for server_simple.py (ignored by server.py / sandbox mod
 - name: SIMPLE_MODE_RATE_LIMIT_WINDOW_SECONDS
   value: {{ $rl.windowSeconds | quote }}
 {{- end -}}
+
+{{/*
+Wall-clock investigation limits (server_simple.py backstop + agent.py receive_messages).
+*/}}
+{{- define "opensre.agentInvestigationTimeoutEnv" -}}
+{{- $t := .Values.services.agent.simpleModeAuth.investigationTimeout -}}
+- name: AGENT_TIMEOUT_SECONDS
+  value: {{ $t.agentTimeoutSeconds | quote }}
+- name: AGENT_TURN_TIMEOUT_GRACE_SECONDS
+  value: {{ $t.turnTimeoutGraceSeconds | quote }}
+{{- end -}}

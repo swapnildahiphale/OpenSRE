@@ -47,6 +47,8 @@ Required for the self-hosted-simple profile and any deploy whose agent command i
 |-----|--------|------|
 | `INVESTIGATE_AUTH_TOKEN` | Agent (**required**), slack-bot, teams-bot, orchestrator (if enabled) | Same value everywhere. ESO: `externalSecrets.contract.jwtSecret` (+ optional `investigateAuthTokenRemoteRefKey`). Self-hosted: key on `opensre-sre-agent-env`. |
 | `SIMPLE_MODE_*_RATE_LIMIT` | Agent only | From `services.agent.simpleModeAuth.rateLimits` in values (rendered by the chart). |
+| `AGENT_TIMEOUT_SECONDS` | Agent | Wall-clock turn cap (`services.agent.simpleModeAuth.investigationTimeout.agentTimeoutSeconds`, [REDACTED] 600). |
+| `AGENT_TURN_TIMEOUT_GRACE_SECONDS` | Agent | Extra simple-mode backstop after that cap so hung streams finalize the run (`investigationTimeout.turnTimeoutGraceSeconds`, [REDACTED] 30). |
 | Team token | Web UI session | Issued by config-service; not stored in Helm values. |
 
 If `INVESTIGATE_AUTH_TOKEN` is missing on the agent, startup logs an error and clients get **HTTP 503** (`Service authentication is not configured`).

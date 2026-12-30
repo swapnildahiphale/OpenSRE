@@ -87,6 +87,8 @@ For external RDS, use chart defaults (`hookEnabled: true`) — see the Migration
 
 Optional rate limits (chart values `services.agent.simpleModeAuth.rateLimits`, or env `SIMPLE_MODE_*`) apply to `POST /investigate` and `POST /memory/search`.
 
+Investigation wall-clock limits (chart `services.agent.simpleModeAuth.investigationTimeout`, or env on the agent): **`AGENT_TIMEOUT_SECONDS`** ([REDACTED] 600) and **`AGENT_TURN_TIMEOUT_GRACE_SECONDS`** ([REDACTED] 30). The grace period is a simple-mode backstop: if a turn hangs past the primary timeout, the agent finalizes the config-service run as `timeout` and streams an error instead of leaving status `running`.
+
 ### Upgrading from an unauthenticated simple-mode build
 
 Before upgrading the agent image or chart:

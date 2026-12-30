@@ -157,6 +157,7 @@ spec:
 {{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
 {{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
             {{- include "opensre.simpleModeRateLimitEnv" . | nindent 12 }}
+            {{- include "opensre.agentInvestigationTimeoutEnv" . | nindent 12 }}
             - name: WEB_UI_PUBLIC_BASE_URL
               {{- $oidcBase := default "" .Values.services.webUi.oidc.publicBaseUrl }}
               {{- if $oidcBase }}

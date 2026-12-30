@@ -326,6 +326,10 @@ services:
         investigatePerMinute: 30
         memorySearchPerMinute: 60
         windowSeconds: 60
+      # Wall-clock caps for server_simple.py (also read by agent.py receive_messages).
+      investigationTimeout:
+        agentTimeoutSeconds: 600
+        turnTimeoutGraceSeconds: 30
     # Read-only in-cluster Kubernetes API access for simple-mode agent (server_simple.py).
     # Self-hosted-simple profile sets create: true; default chart keeps this off.
     k8sRbac:
