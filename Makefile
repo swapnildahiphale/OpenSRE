@@ -2,7 +2,7 @@
 #
 # Run 'make help' to see all available targets.
 
-.PHONY: help setup-llm ensure-volumes compose-reconcile dev dev-slack dev-teams stop logs logs-agent logs-config logs-web status clean db-shell \
+.PHONY: help setup-llm ensure-volumes compose-reconcile dev-databases dev dev-slack dev-teams stop logs logs-agent logs-config logs-web status clean db-shell \
         kind-create kind-delete otel-install otel-images otel-wait e2e-verify \
         e2e-setup e2e-teardown e2e-agent e2e-status e2e-token \
         e2e-setup-eks e2e-teardown-eks eks-port-forward eks-port-forward-stop \
@@ -55,8 +55,11 @@ export COMPOSE_PROJECT_NAME
 # Compose file sets — dev uses base only so a local docker-compose.override.yml
 # (E2E fast-fail: AGENT_TIMEOUT_SECONDS=600, kind networking)
 # is NOT auto-merged into everyday `make dev`. E2E targets opt in explicitly.
-COMPOSE_DEV      = docker compose -f docker-compose.yml
-COMPOSE_E2E      = docker compose -f docker-compose.yml -f docker-compose.override.yml
+# The wrapper fills in missing secrets in .env; without them compose refuses to run.
+WITH_SECRETS     = python3 scripts/dev-secrets.py
+COMPOSE_DEV      = $(WITH_SECRETS) docker compose -f docker-compose.yml
+CONSOLE_TOKEN    = $(WITH_SECRETS) sh -c 'echo "$${ADMIN_TOKEN:-$$(sed -n s/^ADMIN_TOKEN=//p .env | tail -1)}"'  # pragma: allowlist secret
+COMPOSE_E2E      = $(WITH_SECRETS) docker compose -f docker-compose.yml -f docker-compose.override.yml
 
 # ═══════════════════════════════════════════════════════════════════════
 # Banner
@@ -149,17 +152,21 @@ ensure-volumes:
 compose-reconcile:
 	@bash scripts/compose-reconcile.sh
 
-dev: setup-llm ensure-volumes compose-reconcile
+dev-databases: setup-llm ensure-volumes compose-reconcile
+	$(COMPOSE_DEV) up -d --wait postgres neo4j  # pragma: allowlist secret
+	@$(WITH_SECRETS) bash scripts/dev-db-passwords.sh
+
+dev: dev-databases
 	$(COMPOSE_DEV) up -d --build
-	@bash scripts/post-startup-banner.sh
+	@$(WITH_SECRETS) bash scripts/post-startup-banner.sh
 
-dev-slack: setup-llm ensure-volumes compose-reconcile
+dev-slack: dev-databases
 	$(COMPOSE_DEV) --profile slack up -d --build
-	@bash scripts/post-startup-banner.sh
+	@$(WITH_SECRETS) bash scripts/post-startup-banner.sh
 
-dev-teams: setup-llm ensure-volumes compose-reconcile
+dev-teams: dev-databases
 	$(COMPOSE_DEV) --profile teams up -d --build
-	@bash scripts/post-startup-banner.sh
+	@$(WITH_SECRETS) bash scripts/post-startup-banner.sh
 
 stop:
 	$(COMPOSE_DEV) down
@@ -246,7 +253,7 @@ e2e-setup-eks:
 	@$(MAKE) e2e-agent-eks
 	@echo "[eks] Generating team token for OpenSRE Web UI..."
 	@TOKEN=$$(curl -s -X POST "http://localhost:$(CONFIG_PORT)/api/v1/admin/orgs/local/teams/default/tokens" \
-		-H "Authorization: Bearer local-admin-token" \
+		-H "Authorization: Bearer $$($(CONSOLE_TOKEN))" \
 		-H "Content-Type: application/json" \
 		-d '{"description":"e2e-setup","permissions":["team:read","team:write"]}' \
 		| python3 -c "import sys,json; print(json.load(sys.stdin)['token'])" 2>/dev/null); \
@@ -289,7 +296,7 @@ eks-port-forward-stop:
 ## Restart sre-agent with EKS kubeconfig
 e2e-agent-eks:
 	@echo "Restarting sre-agent with EKS config..."
-	@docker compose -f docker-compose.yml -f docker-compose.e2e-eks.yml up -d sre-agent web-ui 2>&1 | grep -v "level=warning" || true
+	@$(WITH_SECRETS) docker compose -f docker-compose.yml -f docker-compose.e2e-eks.yml up -d sre-agent web-ui 2>&1 | grep -v "level=warning" || true  # pragma: allowlist secret
 	@echo "Waiting for agent to be healthy..."
 	@for i in $$(seq 1 12); do \
 		sleep 5; \
@@ -437,7 +444,7 @@ e2e-network:
 ## Restart sre-agent with E2E override (kubeconfig + port-forward tunnels)
 e2e-agent:
 	@echo "Restarting sre-agent with E2E config..."
-	@docker compose up -d sre-agent 2>&1 | grep -v "level=warning" || true
+	@$(WITH_SECRETS) docker compose up -d sre-agent 2>&1 | grep -v "level=warning" || true  # pragma: allowlist secret
 	@echo "Waiting for agent to be healthy..."
 	@for i in $$(seq 1 12); do \
 		sleep 5; \
@@ -503,7 +510,7 @@ e2e-status:
 e2e-token:
 	@echo "Generating team token..."
 	@TOKEN=$$(curl -s -X POST "http://localhost:$(CONFIG_PORT)/api/v1/admin/orgs/local/teams/default/tokens" \
-		-H "Authorization: Bearer local-admin-token" \
+		-H "Authorization: Bearer $$($(CONSOLE_TOKEN))" \
 		-H "Content-Type: application/json" \
 		-d '{"description":"e2e-test","permissions":["team:read","team:write"]}' \
 		| python3 -c "import sys,json; print(json.load(sys.stdin)['token'])" 2>/dev/null); \
@@ -522,7 +529,7 @@ e2e-token:
 e2e-test:
 	@echo "Triggering cart failure investigation..."
 	@TOKEN=$$(curl -s -X POST "http://localhost:$(CONFIG_PORT)/api/v1/admin/orgs/local/teams/default/tokens" \
-		-H "Authorization: Bearer local-admin-token" \
+		-H "Authorization: Bearer $$($(CONSOLE_TOKEN))" \
 		-H "Content-Type: application/json" \
 		-d '{"description":"e2e-test","permissions":["team:read","team:write"]}' \
 		| python3 -c "import sys,json; print(json.load(sys.stdin)['token'])" 2>/dev/null); \

@@ -114,6 +114,6 @@ done
 # direct-Anthropic setup. We build here rather than run so install terminates.
 echo "[install] Pre-building compose images (this is the slow, one-time step)"
 export COMPOSE_PROJECT_NAME=opensre
-docker compose -f docker-compose.yml build
+python3 scripts/dev-secrets.py docker compose -f docker-compose.yml build
 
 echo "[install] Install complete. Services are started per-boot by start.sh."
