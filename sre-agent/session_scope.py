@@ -15,10 +15,11 @@ import os
 import re
 import secrets
 import shutil
+import signal
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
-from urllib.parse import urlsplit
 
 from runtime_secrets import (
     PLATFORM_SECRETS,
@@ -64,9 +65,13 @@ _ALLOWED_PREFIXES = tuple(
     """.split()
 )
 _SECRET_LOOKING = re.compile(
-    r"SECRET|TOKEN|PASSW|PEPPER|CREDENTIAL|KEY|PRIVATE|WEBHOOK|DSN|COOKIE|HEADERS"
-    r"|_PAT$|_AUTH$",
+    r"SECRET|TOKEN|PASSW|PWD|PEPPER|CREDENTIAL|KEY|PRIVATE|WEBHOOK|DSN|COOKIE|HEADERS"
+    r"|CONN(ECTION)?_?STR|_PAT$|_AUTH$|_PASS$",
     re.IGNORECASE,
+)
+# https://token@host, https://user:password@host, "…;AccountKey=…"
+_CREDENTIAL_IN_VALUE = re.compile(
+    r"://[^/?#\s]*@|(account_?key|access_?key|password|pwd|token|sig)=", re.IGNORECASE
 )
 
 
@@ -101,13 +106,6 @@ def _operator_allowed() -> frozenset[str]:
     return frozenset(names - PLATFORM_SECRETS)
 
 
-def _has_url_credentials(value: str) -> bool:
-    try:
-        return "://" in value and urlsplit(value).password is not None
-    except ValueError:
-        return True  # pragma: allowlist secret
-
-
 def inherited_env_names() -> list[str]:
     """Server variables that a session's processes may see."""
     operator_allowed = _operator_allowed()
@@ -117,7 +115,7 @@ def inherited_env_names() -> list[str]:
             return False
         if name in operator_allowed:
             return True  # pragma: allowlist secret
-        if _has_url_credentials(value):
+        if _CREDENTIAL_IN_VALUE.search(value):
             return False
         if name in _ALLOWED_NAMES:
             return True  # pragma: allowlist secret
@@ -182,7 +180,12 @@ class SessionScope:
         return Path(root) / "teams" / _tenant_dir_name(self.org_id, self.team_node_id)
 
     def cli_env(self) -> Dict[str, str]:
-        """Variables for ``agent_cli.py``, which drops every name not listed here."""
+        """What the SDK merges over the server's environment to start ``agent_cli.py``.
+
+        The merge cannot remove a variable, so the ones the session may not have are
+        blanked here and dropped by the wrapper. Any process of this user can read the
+        wrapper's environment, so their values must not reach it.
+        """
         base_url = f"http://127.0.0.1:{AGENT_PORT}{SESSION_API_PREFIX}"
         no_proxy = [
             os.getenv("NO_PROXY") or os.getenv("no_proxy") or "",
@@ -205,6 +208,7 @@ class SessionScope:
         env["no_proxy"] = env["NO_PROXY"]
         names = sorted(set(inherited_env_names()) | set(env))
         return {
+            **{name: "" for name in os.environ if name not in names},
             **env,
             "OPENSRE_CHILD_ENV_NAMES": json.dumps(names),
             "OPENSRE_CLAUDE_CLI": _find_claude_cli(),
@@ -228,6 +232,29 @@ def close_session(scope: SessionScope) -> None:
     still_used = {s.team_token for s in _open_sessions.values()}
     if scope.team_token and scope.team_token not in still_used:
         forget_session_secret(scope.team_token)
+
+
+def kill_session_processes(session_token: str) -> None:
+    """Kill what a closed session left running, for example with ``nohup``."""
+    pids = set()
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if session_token.encode() in (process / "environ").read_bytes():
+                os.kill(int(process.name), signal.SIGKILL)
+                pids.add(int(process.name))
+        except OSError:
+            continue
+    # In the container this server is PID 1, so it has to reap them.
+    deadline = time.monotonic() + 2
+    while pids and time.monotonic() < deadline:
+        for pid in list(pids):
+            try:
+                gone = os.waitpid(pid, os.WNOHANG)[0] == pid
+            except ChildProcessError:
+                gone = not Path(f"/proc/{pid}").exists()
+            if gone:
+                pids.discard(pid)
+        time.sleep(0.01)
 
 
 def find_session(session_token: str) -> Optional[SessionScope]:

@@ -33,6 +33,7 @@ import base64
 import functools
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -71,6 +72,7 @@ from events import (
     tool_start_event,
 )
 from message_queue import MESSAGE_QUEUE_DEBOUNCE_SECONDS, format_merged_messages
+from runtime_secrets import get_secret, positive_number
 from tool_output_sanitize import sanitize_tool_end_payload
 
 # Max image size to embed (5MB)
@@ -387,9 +389,9 @@ def _detect_observability_backend() -> str:
     if backend in ("laminar", "langfuse", "none"):
         return backend
     # Auto-detect from available credentials
-    if os.getenv("LMNR_PROJECT_API_KEY"):
+    if get_secret("LMNR_PROJECT_API_KEY"):
         return "laminar"
-    if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
+    if os.getenv("LANGFUSE_PUBLIC_KEY") and get_secret("LANGFUSE_SECRET_KEY"):
         return "langfuse"
     return "none"
 
@@ -426,7 +428,7 @@ def init_observability() -> None:
 
             _Laminar = Laminar
             _observe = observe
-            Laminar.initialize()
+            Laminar.initialize(project_api_key=get_secret("LMNR_PROJECT_API_KEY"))
             _observability_initialized = True
             print("[OBSERVABILITY] Laminar initialized (key present)")
         except Exception as e:
@@ -435,15 +437,14 @@ def init_observability() -> None:
 
     elif _observability_backend == "langfuse":
         try:
-            from langfuse import get_client, propagate_attributes
+            from langfuse import Langfuse, propagate_attributes
 
-            # The Langfuse v4 SDK reads its credentials from the environment.
-            # It prefers LANGFUSE_BASE_URL, but older OpenSRE deployments (and
+            # The Langfuse v4 SDK prefers LANGFUSE_BASE_URL, but older OpenSRE deployments (and
             # the Helm chart) set LANGFUSE_HOST — mirror whichever is present so
             # both keep working.
             host = _sync_langfuse_host_env()
 
-            _langfuse_client = get_client()
+            _langfuse_client = Langfuse(secret_key=get_secret("LANGFUSE_SECRET_KEY"))
             _langfuse_propagate_attributes = propagate_attributes
 
             # Note: we deliberately do NOT use
@@ -1689,9 +1690,7 @@ class InteractiveAgentSession:
         # Timeout for receive_messages drain (10 minutes for complex investigations)
         # This prevents hanging forever if interrupted from another request
         # Configurable via AGENT_TIMEOUT_SECONDS env var
-        RESPONSE_TIMEOUT = int(
-            os.getenv("AGENT_TIMEOUT_SECONDS", "600")
-        )  # 10 min default
+        RESPONSE_TIMEOUT = math.ceil(positive_number("AGENT_TIMEOUT_SECONDS", 600))
 
         try:
             # Build message - can be simple string or multimodal content

@@ -178,8 +178,8 @@ services:
       - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:?run make dev to generate it}
       - WEB_UI_PUBLIC_BASE_URL=${WEB_UI_PUBLIC_BASE_URL:-http://localhost:3002}
       # Tenant context for config loading
-      - OPENSRE_TENANT_ID=local
-      - OPENSRE_TEAM_ID=default
+      - OPENSRE_TENANT_ID=${OPENSRE_TENANT_ID:-local}  # pragma: allowlist secret
+      - OPENSRE_TEAM_ID=${OPENSRE_TEAM_ID:-default}  # pragma: allowlist secret
       # LLM access — direct Anthropic by default (Claude Agent SDK engine).
       # To route via the optional LiteLLM proxy instead, start it with
       # `--profile litellm` and set ANTHROPIC_BASE_URL=http://litellm:4000.
@@ -285,7 +285,9 @@ services:
       - app_network
       - default  # Needs external access for API calls
     healthcheck:
-      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8000/health')"]
+      # Runs as the agent's user with every secret of this service in its environment.
+      # A program that user cannot read hides that from /proc; python would not.
+      test: ["CMD", "/opt/opensre/healthcheck", "-q", "-fsS", "-o", "/dev/null", "--noproxy", "*", "http://127.0.0.1:8000/health"]
       interval: 30s
       timeout: 10s
       retries: 3

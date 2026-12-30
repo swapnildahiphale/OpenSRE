@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import os
 import re
 import sys
@@ -18,38 +19,19 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
-# Used by the agent server itself.
-_SERVER_SECRETS = ("INTERNAL_SERVICE_SECRET", "INVESTIGATE_AUTH_TOKEN")
-# Other services' secrets. ``env_file: .env`` hands them to every container.
-_FOREIGN_SECRETS = (
-    "ADMIN_TOKEN",  # pragma: allowlist secret
-    "DATABASE_URL",
-    "ENCRYPTION_KEY",
-    "IMPERSONATION_JWT_SECRET",
-    "JWT_SECRET",
-    "POSTGRES_PASSWORD",
-    "SANDBOX_TOKEN_SECRET",
-    "TOKEN_PEPPER",
-)
-
-# Nothing the LLM's shell runs needs these, so an operator cannot expose them.
+# Nothing the LLM's shell runs needs these, so an operator cannot expose them. Some
+# belong to other services: ``env_file: .env`` hands them to every container.
 PLATFORM_SECRETS = frozenset(
-    _SERVER_SECRETS
-    + _FOREIGN_SECRETS
-    + (
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "LANGFUSE_SECRET_KEY",
-        "LITELLM_MASTER_KEY",
-        "LMNR_PROJECT_API_KEY",
-        "NEO4J_PASSWORD",  # pragma: allowlist secret
-        "NVIDIA_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "OPENSRE_TEAM_TOKEN",
-        "TEAM_TOKEN",
-    )
+    {
+        "ADMIN_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",  # pragma: allowlist secret
+        "CLAUDE_CODE_OAUTH_TOKEN", "DATABASE_URL", "ENCRYPTION_KEY",
+        "IMPERSONATION_JWT_SECRET", "INTERNAL_SERVICE_SECRET",
+        "INVESTIGATE_AUTH_TOKEN", "JWT_SECRET", "LANGFUSE_SECRET_KEY",
+        "LITELLM_MASTER_KEY", "LMNR_PROJECT_API_KEY", "NEO4J_PASSWORD",  # pragma: allowlist secret
+        "NVIDIA_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+        "OPENSRE_TEAM_TOKEN", "POSTGRES_PASSWORD", "SANDBOX_TOKEN_SECRET",
+        "TEAM_TOKEN", "TOKEN_PEPPER",
+    }
 )
 
 # Values published in this repository, so anyone can present them.
@@ -63,8 +45,8 @@ _PUBLISHED = frozenset(
 _PLACEHOLDER_PREFIXES = ("change-me", "changeme", "generate-with", "your-", "replace-")
 
 _SECRET_NAME = re.compile(
-    r"(SECRET|TOKEN|PASSWORD|PASSWD|PEPPER|CREDENTIAL|API_?KEY|ACCESS_KEY|"
-    r"PRIVATE_KEY|SECRET_KEY|ENCRYPTION_KEY)",
+    r"SECRET|TOKEN|PASSW|PEPPER|CREDENTIAL|API_?KEY|ACCESS_KEY|PRIVATE_KEY"
+    r"|ENCRYPTION_KEY|PWD$|PASS$|CONNECTION_STRING",
     re.IGNORECASE,
 )
 _MIN_REDACT_LENGTH = 8
@@ -92,9 +74,24 @@ def describe_unusable_secret(name: str) -> str:
     return f"{name} {reason}; generate one with: openssl rand -hex 32"
 
 
+def positive_number(name: str, default: float, *, zero_ok: bool = False) -> float:  # pragma: allowlist secret
+    """A positive number from the environment; the default when blank or invalid."""  # pragma: allowlist secret
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default  # pragma: allowlist secret
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if math.isfinite(value) and (value > 0 or (zero_ok and value == 0)):
+        return value
+    logger.error("%s=%r is not a positive number; using %g", name, raw, default)  # pragma: allowlist secret
+    return default  # pragma: allowlist secret
+
+
 def seal_platform_secrets() -> None:
     """Take platform secrets out of ``os.environ``. Call once, at server startup."""
-    for name in _SERVER_SECRETS + _FOREIGN_SECRETS:
+    for name in PLATFORM_SECRETS:
         value = os.environ.pop(name, None)
         if value:
             _sealed[name] = value
@@ -125,7 +122,8 @@ def _secret_values() -> list[str]:
             values.add(value.strip())
         elif "://" in value and "@" in value:
             try:
-                values.add(urlsplit(value).password or "")
+                url = urlsplit(value)
+                values.add(url.password or url.username or "")
             except ValueError:
                 continue
     usable = (

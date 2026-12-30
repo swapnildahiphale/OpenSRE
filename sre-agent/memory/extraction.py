@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from runtime_secrets import get_secret
+
 from .models import Component, Episode, KeyFinding
 
 logger = logging.getLogger(__name__)
@@ -61,7 +63,10 @@ _structured_cap = _initial_structured_cap()
 def _anthropic_client():
     from anthropic import Anthropic
 
-    return Anthropic()
+    return Anthropic(
+        api_key=get_secret("ANTHROPIC_API_KEY") or None,
+        auth_token=get_secret("ANTHROPIC_AUTH_TOKEN") or None,
+    )
 
 
 def _format_unsupported(exc: Exception) -> bool:
@@ -124,7 +129,7 @@ def _openai_compat_completion(
     base = (
         os.getenv("OPENAI_BASE_URL") or os.getenv("ANTHROPIC_BASE_URL") or ""
     ).rstrip("/")
-    api_key = os.getenv("OPENAI_API_KEY") or os.getenv("ANTHROPIC_API_KEY") or ""
+    api_key = get_secret("OPENAI_API_KEY") or get_secret("ANTHROPIC_API_KEY")
     payload: dict = {
         "model": _MODEL,
         "max_tokens": max_tokens,

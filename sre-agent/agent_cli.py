@@ -1,11 +1,12 @@
 #!/usr/bin/env -S python3 -I
 """Starts the Claude CLI with only the variables the session may have.
 
-The SDK merges ``options.env`` over the server's whole environment and cannot remove
-a variable, so this wrapper runs between the two. See ``session_scope.py``.
+The SDK merges ``options.env`` over the server's environment and cannot remove a
+variable, so this wrapper runs between the two. The variables it drops are already
+blank: see ``SessionScope.cli_env``.
 
-It sees every secret of the server. The image therefore keeps it root-owned outside
-/app, and ``-I`` ignores PYTHONPATH and the user's site-packages.
+The image keeps it root-owned outside /app, and ``-I`` ignores PYTHONPATH and the
+user's site-packages, so the agent's shell cannot change how other sessions start.
 """
 
 import json
@@ -25,7 +26,7 @@ _SDK_NAMES = {
 
 
 def main() -> None:
-    # The SDK's own "-v" check runs without a session: PATH and HOME are enough.
+    # Without a session (someone runs it by hand), PATH and HOME are enough.
     names = json.loads(os.environ.get("OPENSRE_CHILD_ENV_NAMES", '["PATH", "HOME"]'))
     allowed = _SDK_NAMES.union(names)
     cli = os.environ.get("OPENSRE_CLAUDE_CLI") or shutil.which("claude")

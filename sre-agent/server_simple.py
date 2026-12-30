@@ -162,6 +162,8 @@ def finalize_investigation(
 # Durable session store for SDK resume. Defaults to a path that compose/Helm
 # back with a persistent volume; falls back to the SDK default if unset.
 os.environ.setdefault("CLAUDE_CONFIG_DIR", "/data/agent-sessions")
+# That check would start the CLI outside a session, with this server's environment.
+os.environ["CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"] = "1"
 
 # ---------------------------------------------------------------------------
 # Agent run persistence helpers (best-effort; never raise)
@@ -1431,7 +1433,7 @@ async def investigate(investigate_request: InvestigateRequest, http_request: Req
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    if not get_secret("ANTHROPIC_API_KEY"):
         raise HTTPException(503, "ANTHROPIC_API_KEY not configured")
 
     caller = _caller_auth(http_request)
