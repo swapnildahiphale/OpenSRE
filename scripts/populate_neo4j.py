@@ -8,7 +8,7 @@ from neo4j import GraphDatabase
 
 NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7688")
 NEO4J_USER = os.getenv("NEO4J_USERNAME", "neo4j")
-NEO4J_PASS = os.getenv("NEO4J_PASSWORD", "localdev")
+NEO4J_PASS = os.environ["NEO4J_PASSWORD"]  # pragma: allowlist secret
 
 
 def run_cypher_file(driver, filepath):

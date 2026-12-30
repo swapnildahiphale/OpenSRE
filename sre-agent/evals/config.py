@@ -19,7 +19,7 @@ AGENT_URL = os.getenv("EVAL_AGENT_URL", "http://localhost:8001")
 
 # Config service, used to mint a team token when EVAL_TEAM_TOKEN is not set.
 CONFIG_SERVICE_URL = os.getenv("EVAL_CONFIG_SERVICE_URL", "http://localhost:8081")
-ADMIN_TOKEN = os.getenv("EVAL_ADMIN_TOKEN", "local-admin-token")
+ADMIN_TOKEN = os.getenv("EVAL_ADMIN_TOKEN") or os.getenv("ADMIN_TOKEN", "")  # pragma: allowlist secret
 
 # Model used by the LLM-as-a-judge evaluators. Deliberately a different (and
 # cheaper) model than the investigator so the judge is not grading its own work

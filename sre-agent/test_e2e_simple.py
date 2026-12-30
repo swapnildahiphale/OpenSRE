@@ -31,9 +31,7 @@ INVESTIGATE_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "")
 # Episodes are stored under the agent's tenant id (OPENSRE_TENANT_ID; "local" in
 # the simple-mode POC), not "default". Query the same org the finalizer writes to.
 ORG_ID = os.getenv("OPENSRE_TENANT_ID", "local")
-INTERNAL_SECRET = os.getenv(  # pragma: allowlist secret
-    "INTERNAL_SERVICE_SECRET", "opensre-local-internal-auth-dev-token"
-)
+INTERNAL_SECRET = os.getenv("INTERNAL_SERVICE_SECRET", "")
 
 
 def _auth_headers() -> dict:

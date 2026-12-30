@@ -26,13 +26,12 @@ if os.path.isdir(venv_bin):
     os.environ["PATH"] = venv_bin + ":" + os.environ.get("PATH", "")
 
 CONFIG_SERVICE_URL = os.environ.get("CONFIG_SERVICE_URL", "http://localhost:18082")
-ADMIN_TOKEN = os.environ.get(
-    "CONFIG_SERVICE_ADMIN_TOKEN",
-    "JZzFK8FVfWnPjPgPUj8laL9H-IjbFTmq2jffvPrUfNLSYSSvUHPZpu9XRug6n8-y",
-)
+ADMIN_TOKEN = os.environ.get("CONFIG_SERVICE_ADMIN_TOKEN", "")  # pragma: allowlist secret
 
 
 async def main():
+    if not ADMIN_TOKEN:  # pragma: allowlist secret
+        sys.exit("Set CONFIG_SERVICE_ADMIN_TOKEN")  # pragma: allowlist secret
     import httpx
     from claude_agent_sdk import (
         AgentDefinition,

@@ -39,6 +39,8 @@ def get_team_token() -> str:
         _team_token = os.environ["EVAL_TEAM_TOKEN"]
         return _team_token
 
+    if not ADMIN_TOKEN:  # pragma: allowlist secret
+        raise RuntimeError("Set EVAL_TEAM_TOKEN, EVAL_ADMIN_TOKEN or ADMIN_TOKEN")  # pragma: allowlist secret
     response = requests.post(
         f"{CONFIG_SERVICE_URL}/api/v1/admin/orgs/local/teams/default/tokens",
         headers={
