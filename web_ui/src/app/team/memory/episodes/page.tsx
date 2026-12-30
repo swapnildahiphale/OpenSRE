@@ -7,6 +7,8 @@ import { useSearchParams } from 'next/navigation';
 import { clsx } from 'clsx';
 import { ChevronDown, Clock, RotateCw, Search } from 'lucide-react';
 import { formatRelativeTime } from '@/lib/formatRelativeTime';
+import { MemoryError } from '@/components/MemoryError';
+import { fetchMemory, memoryErrorMessage } from '@/lib/fetchMemory';
 import { Button, Chip, EmptyState, Panel, Skeleton, listRowHoverClass } from '@/components/ui-flow';
 
 interface Component {
@@ -122,6 +124,7 @@ export default function EpisodesPage() {
   const [issueTypeVisibleCount, setIssueTypeVisibleCount] = useState(ISSUE_TYPE_INITIAL);
   const [manualExpandedId, setManualExpandedId] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const scrolledToDeepLink = useRef(false);
 
   useEffect(() => {
@@ -129,10 +132,9 @@ export default function EpisodesPage() {
   }, [initialIssueType]);
 
   useEffect(() => {
-    fetch('/api/memory/episodes')
-      .then((r) => r.json())
-      .then((data) => setEpisodes(data.episodes || []))
-      .catch(() => setEpisodes([]))
+    fetchMemory('episodes')
+      .then((data) => setEpisodes(data.episodes))
+      .catch((e) => setLoadError(memoryErrorMessage(e)))
       .finally(() => setLoading(false));
   }, []);
 
@@ -295,6 +297,8 @@ export default function EpisodesPage() {
       />
     );
   }
+
+  if (loadError) return <MemoryError message={loadError} />;
 
   return (
     <div className="grid grid-cols-12 gap-10">
