@@ -1,5 +1,6 @@
 """Drive sre-agent SSE and map events to Teams stream/cards."""
 
+import hashlib
 import logging
 import re
 import time
@@ -45,13 +46,19 @@ def _run_url(cfg: Config, state: InvestigationState) -> Optional[str]:
     return build_agent_run_url(cfg.WEB_UI_PUBLIC_BASE_URL, state.run_id)
 
 
+# The agent accepts thread IDs of up to 128 characters.
+_MAX_THREAD_ID = 128
+
+
 def sanitize_thread_id(conversation_id: str) -> str:
-    # Keep enough of the Teams conversation id to stay unique. Channel threads
-    # include ;messageid=… and personal chats are long a:… ids — both exceeded
-    # the old 80-char cap / varchar(64) column.
+    # Teams conversation ids can be longer than the limit and differ only at the
+    # end, so a long one is shortened with a hash of the whole id.
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", (conversation_id or "unknown").lower())
-    cleaned = cleaned.strip("-")[:240]
-    return f"teams-{cleaned}"
+    thread_id = f"teams-{cleaned.strip('-')}"
+    if len(thread_id) <= _MAX_THREAD_ID:
+        return thread_id
+    digest = hashlib.sha256(conversation_id.encode()).hexdigest()[:16]
+    return f"{thread_id[: _MAX_THREAD_ID - 17]}-{digest}"
 
 
 def shape_answers_from_card_data(
