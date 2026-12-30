@@ -1,75 +1,52 @@
 # Sandbox Router
 
-The Sandbox Router is a lightweight, asynchronous reverse proxy designed to provide scalable and
-dynamic access to thousands of ephemeral agent sandboxes running in a Kubernetes cluster. It acts as
-a central entry point for all sandbox traffic, routing requests to the correct destination based on
-a unique identifier.
+The Sandbox Router is a lightweight, asynchronous reverse proxy that provides
+dynamic access to ephemeral agent sandboxes in Kubernetes. It is the only
+supported ingress path from the agent server to sandbox pods when NetworkPolicy
+is enabled.
 
 ## Architecture
 
-This router is a key component of a scalable architecture that avoids the limitations of creating
-individual network routes for every sandbox. Instead of having the Gateway route traffic directly to
-each sandbox, all traffic is directed to a highly-available router deployment. This router then
-forwards requests to the correct sandbox.
+1. The agent server sends requests to `sandbox-router-svc` with `Authorization:
+   Bearer <INVESTIGATE_AUTH_TOKEN>` and `X-Sandbox-ID` (plus optional routing
+   headers).
+2. The router validates the token and sandbox id/port, then proxies to
+   `{sandbox-id}.{SANDBOX_NAMESPACE}.svc.cluster.local:8888`.
+3. The sandbox runtime (`sandbox_server.py`) validates the same Bearer token on
+   `/execute`, `/claim`, and related routes.
 
-The request flow is as follows:
+`/healthz` on the router stays unauthenticated for Kubernetes probes.
 
-1. An external client sends a request to a single, static IP address provided by a Gateway. The
-   request must include a header (e.g., `X-Sandbox-ID`) that specifies the unique name of the target
-   sandbox.
-2. A static `HTTPRoute` rule directs all incoming traffic from the Gateway to the `sandbox-router-svc`.
-3. The router service load balances the request to one of the available router pods.
-4. The router pod reads the `X-Sandbox-ID` header, constructs the internal Kubernetes DNS name for
-   the target sandbox's headless service, and proxies the original request to it.
-5. The response from the sandbox pod is streamed back along the same path to the original client.
+## Configuration
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `INVESTIGATE_AUTH_TOKEN` | Yes (production) | Shared secret with the agent and sandboxes |
+| `SANDBOX_NAMESPACE` | Yes | Namespace where sandbox pods run (not taken from clients) |
+| `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV` | No | Set to `1` only on developer workstations to allow startup without a token |
+
+If neither `INVESTIGATE_AUTH_TOKEN` nor `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV=1` is set,
+the process exits immediately with a clear error.
 
 ## Building the Docker Image
 
-The router is a Python application built with FastAPI and Uvicorn.
-
-### Prerequisites
-
-- Python 3.13+
-- Docker
-
-### Build Steps
-
-Use the provided `Dockerfile` to build and push the image to your container registry.
+Build from the **`sre-agent`** directory (includes shared `service_auth.py`):
 
 ```bash
-export SANDBOX_ROUTER_IMG=your_registry_path/sandbox-router:latest
-
-Build from the `sre-agent` directory (includes shared `service_auth.py`):
-
-```bash
+export SANDBOX_ROUTER_IMG=your_registry/sandbox-router:latest
 docker build -f sandbox-router/Dockerfile -t "${SANDBOX_ROUTER_IMG}" .
-```
-docker build -t $SANDBOX_ROUTER_IMG .
-docker push $SANDBOX_ROUTER_IMG
+docker push "${SANDBOX_ROUTER_IMG}"
 ```
 
-## Deployment
+## Kubernetes manifests
 
-### Deploy the Sandbox Router
+- `sandbox_router.yaml` — Deployment and Service (set image and env secrets).
+- `k8s/sandbox-networkpolicy.yaml` — optional ingress policies (agent → router
+  → sandboxes). Helm equivalent: `services.sandboxRouter.networkPolicy.enabled`.
 
-The Sandbox Router (or similar reverse proxy service) is needed for both the "Gateway Mode" and
-"Tunnel Mode" interactions with the Python client.
+Clusters without a NetworkPolicy controller should set
+`services.sandboxRouter.networkPolicy.enabled: false` in Helm values.
 
-In `sandbox_router.yaml` replace `IMAGE_PLACEHOLDER` with the `$SANDBOX_ROUTER_IMG` from the
-previous step, and then apply the manifest.
+## Gateway mode (optional)
 
-```bash
-sed -i "s|IMAGE_PLACEHOLDER|${SANDBOX_ROUTER_IMG}|g" sandbox_router.yaml
-kubectl apply -f sandbox_router.yaml
-```
-
-### Deploy the Gateway
-
-In order to use the Python client in "Gateway Mode", you will need to create the Gateway resources.
-
-Note that the example Gateway resources are specific to GKE. If running on a different Kubernetes
-provider you will need to modify the `gateway.yaml`.
-
-```bash
-kubectl apply -f gateway.yaml
-```
+See `gateway.yaml` for GKE-style Gateway API routing to `sandbox-router-svc`.

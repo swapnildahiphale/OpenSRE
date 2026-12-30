@@ -193,6 +193,34 @@ helm upgrade --install opensre charts/opensre \
   -f my-site.yaml
 ```
 
+## Sandbox mode (gVisor / agent-sandbox)
+
+When `services.agent.sandbox.enabled: true`, the agent creates isolated sandbox
+pods and talks to them through the **sandbox router**. Enable the router and
+wire the shared service token:
+
+| Value | Purpose |
+|-------|---------|
+| `services.sandboxRouter.enabled` | Deploy `sandbox-router-svc` |
+| `services.sandboxRouter.networkPolicy.enabled` | Ingress policies: agent → router → sandboxes. Set `false` if the cluster has no NetworkPolicy controller |
+| `services.agent.sandbox.namespace` | Namespace for sandbox pods (router `SANDBOX_NAMESPACE` defaults to this) |
+| `externalSecrets.contract.jwtSecret.investigateAuthTokenKey` | K8s secret key for `INVESTIGATE_AUTH_TOKEN` (sync via ESO or create manually) |
+
+The agent Deployment receives `INVESTIGATE_AUTH_TOKEN` when
+`externalSecrets.enabled` and sandbox mode are on (same secret as orchestrator /
+slack-bot). Render check:
+
+```bash
+helm template opensre charts/opensre \
+  -f charts/opensre/values.examples/sandbox-router-test.yaml \
+  --set global.configService.url=http://opensre-config-service:8080 \
+  --set externalSecrets.enabled=true
+```
+
+Self-hosted **simple mode** (`values.self-hosted-simple.yaml`) keeps
+`sandboxRouter.enabled: false` and `agent.sandbox.enabled: false` — no router or
+NetworkPolicy resources are rendered.
+
 ## Production hardening knobs
 
 This chart supports:

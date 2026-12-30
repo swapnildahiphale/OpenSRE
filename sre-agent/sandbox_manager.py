@@ -1267,7 +1267,7 @@ static_resources:
         """
         router_url = self.get_router_url()
 
-        headers = self._router_headers(sandbox_info.name)
+        headers = self._router_headers(sandbox_info.name)  # pragma: allowlist secret
 
         payload = {"thread_id": sandbox_info.thread_id, "answers": answers}
 
@@ -1571,7 +1571,7 @@ static_resources:
                         print(
                             f"✅ JWT already injected into {sandbox_name} (409 = success)"
                         )
-                        return True
+                        return True  # pragma: allowlist secret
 
             pod_ip = self._get_sandbox_pod_ip(sandbox_name)
             if pod_ip:

@@ -127,7 +127,7 @@ Returns SSE stream of agent output.
 
 ## Architecture
 
-### Local Development
+### Local Development (simple mode)
 ```
 Request → server_simple.py:8001 → agent.py (Claude Agent SDK) → Stream Results
                                         ↓
@@ -136,6 +136,26 @@ Request → server_simple.py:8001 → agent.py (Claude Agent SDK) → Stream Res
 ```
 
 The agent runs in-process via the Claude Agent SDK (`claude-agent-sdk`). LLM calls go directly to Anthropic — no LiteLLM proxy, no OpenRouter required.
+
+### Sandbox mode (Kubernetes)
+
+When `server.py` runs with sandbox isolation, investigations execute inside
+ephemeral pods. Traffic flows through the **sandbox router**, which requires the
+same `INVESTIGATE_AUTH_TOKEN` as `sandbox_server.py`:
+
+```
+server.py → sandbox-router (Bearer + X-Sandbox-ID) → sandbox pod :8888 /execute
+```
+
+See `sandbox-router/README.md`, `k8s/sandbox-networkpolicy.yaml`, and
+`charts/opensre` values under `services.sandboxRouter`. For local router
+hacking, set `ROUTER_LOCAL_PORT` so `SandboxManager` talks to a port-forwarded
+router.
+
+**Auth:** Set `INVESTIGATE_AUTH_TOKEN` on the agent, router, and sandboxes. Without
+it (and without `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV=1`), router and sandbox processes
+exit at startup; API callers get **401**/**403**, or **503** if auth is unset but
+the process was started in dev-override mode.
 
 ## Integrations
 

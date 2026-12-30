@@ -1,0 +1,10 @@
+# Render-only overlay for `helm template` / CI — enables sandbox router + NetworkPolicy.
+services:
+  agent:
+    sandbox:
+      enabled: true
+      namespace: opensre
+  sandboxRouter:
+    enabled: true
+    networkPolicy:
+      enabled: true
