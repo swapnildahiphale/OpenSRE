@@ -528,13 +528,16 @@ def _lookup_latest_sdk_session_id(thread_id: str) -> Optional[str]:
 
 
 async def _start_interactive_session(
-    thread_id: str, team_config, resume: Optional[str]
+    thread_id: str,
+    team_config,
+    resume: Optional[str],
+    env: Optional[Dict[str, str]] = None,
 ):
     """Start a session; if resume fails (missing JSONL), start without resume."""
     from agent import InteractiveAgentSession
 
     session = InteractiveAgentSession(
-        thread_id=thread_id, team_config=team_config, resume=resume
+        thread_id=thread_id, team_config=team_config, resume=resume, env=env
     )
     try:
         await session.start()
@@ -553,7 +556,7 @@ async def _start_interactive_session(
         except Exception:
             pass
         session = InteractiveAgentSession(
-            thread_id=thread_id, team_config=team_config, resume=None
+            thread_id=thread_id, team_config=team_config, resume=None, env=env
         )
         await session.start()
         return session
@@ -883,8 +886,7 @@ async def agent_background_task(
 
     logger.info(f"[BG] Starting background agent task for thread {thread_id}")
 
-    # Per-request team token overrides static env for config-service auth.
-    prev_team_token = os.environ.get("TEAM_TOKEN")
+    # Passed to this session only. os.environ is shared by every running session.
     thread_token = _team_token_by_thread.get(thread_id)
     if not thread_token:
         # Service-token caller: the service token is not a team credential.
@@ -895,16 +897,14 @@ async def agent_background_task(
             register_session_secret(thread_token)
         except Exception as e:
             logger.error("[BG] No team token for thread %s: %s", thread_id, e)
-    if thread_token:
-        os.environ["TEAM_TOKEN"] = thread_token
 
     # Optionally load team config from config-service
     team_config = None
-    if os.getenv("CONFIG_SERVICE_URL"):
+    if thread_token and os.getenv("CONFIG_SERVICE_URL"):
         try:
             from config import load_team_config
 
-            team_config = load_team_config()
+            team_config = await asyncio.to_thread(load_team_config, thread_token)
             logger.info(
                 f"[BG] Loaded team config: {len(team_config.agents)} agents, "
                 f"{sum(len(s.content) for s in (team_config.team_context or []))} chars team context"
@@ -913,7 +913,7 @@ async def agent_background_task(
             logger.warning(f"[BG] Failed to load team config (continuing without): {e}")
 
     session = await _start_interactive_session(
-        thread_id, team_config, resume_session_id
+        thread_id, team_config, resume_session_id, env={"TEAM_TOKEN": thread_token or ""}
     )
     logger.info(f"[BG] Session started for thread {thread_id}")
     _active_sessions[thread_id] = session
@@ -1183,11 +1183,6 @@ async def agent_background_task(
         )
         await response_queue.put({"error": str(e)})
     finally:
-        if thread_token:
-            if prev_team_token is None:
-                os.environ.pop("TEAM_TOKEN", None)
-            else:
-                os.environ["TEAM_TOKEN"] = prev_team_token
         _active_sessions.pop(thread_id, None)
         _background_tasks.pop(thread_id, None)
         _message_queues.pop(thread_id, None)

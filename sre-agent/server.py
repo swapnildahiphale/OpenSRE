@@ -645,18 +645,22 @@ def _sandbox_ttl_hours() -> float:
     return (ttl_minutes if 1 <= ttl_minutes <= 1440 else 120) / 60
 
 
-async def _mint_team_token(tenant_id: str, team_id: str) -> Optional[str]:
-    """Team token for the sandbox, which must not hold the shared service secret."""
+async def _mint_team_token(tenant_id: str, team_id: str) -> str:
+    """Team token for the sandbox, which must not hold the shared service secret.
+
+    A sandbox cannot load its config without one, so fail before creating it.
+    """
     try:
         return await asyncio.to_thread(mint_team_token, tenant_id, team_id)
     except Exception as e:
-        logger.error(
-            "No team token for %s/%s; the sandbox runs without team config: %s",
-            tenant_id,
-            team_id,
-            e,
-        )
-        return None
+        logger.error("No team token for %s/%s: %s", tenant_id, team_id, e)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"No team token for {tenant_id}/{team_id} from config-service. "
+                "Check CONFIG_SERVICE_URL, INTERNAL_SERVICE_SECRET and that the team exists."
+            ),
+        ) from e
 
 
 async def _investigate_inner(request: InvestigateRequest):
