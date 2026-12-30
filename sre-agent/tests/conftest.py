@@ -14,6 +14,7 @@ import simple_mode_auth as sma
 os.environ["OBSERVABILITY_BACKEND"] = "none"
 os.environ.setdefault("INTERNAL_SERVICE_SECRET", "unit-test-internal-secret")  # pragma: allowlist secret
 os.environ.setdefault("INVESTIGATE_AUTH_TOKEN", "unit-test-investigate-token-0123456789")  # pragma: allowlist secret
+os.environ["JWT_SECRET"] = "unit-test-jwt-secret-0123456789abcdef"
 
 SRE_AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if SRE_AGENT_ROOT not in sys.path:

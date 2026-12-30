@@ -62,6 +62,7 @@ def test_session_env_reaches_the_cli_options():
 
 def test_sandbox_mode_stops_with_a_clear_error_without_a_team_token(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "unit-test-jwt-secret-0123456789abcdef")
+    monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", "unit-test-investigate-token-0123456789")
     monkeypatch.setattr("kubernetes.config.load_incluster_config", lambda: None)
     import server
 

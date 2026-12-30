@@ -31,3 +31,9 @@ async def health():
 @app.get("/api/v1/config/me/effective")
 async def config_me():
     return MINIMAL
+
+
+@app.post("/api/v1/internal/team-tokens")
+async def team_token():
+    """Each sandbox gets a team token; this stub accepts any."""
+    return {"token": "kind-e2e-team-token"}

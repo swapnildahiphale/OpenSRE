@@ -138,10 +138,10 @@ def test_compose_declares_each_env_var_once():
             assert len(keys) == len(set(keys)), name
 
 
-def test_compose_agent_token_has_fallback_and_no_auth_bypass():
+def test_compose_publishes_no_agent_token_and_no_auth_bypass():
     text = (ROOT.parent / "docker-compose.yml").read_text()
     assert DEV_OVERRIDE not in text
     env = yaml.safe_load(text)["services"]["sre-agent"]["environment"]
     (token,) = [e for e in env if e.startswith("INVESTIGATE_AUTH_TOKEN=")]
-    fallback = token.partition(":-")[2].rstrip("}")
-    assert len(fallback) >= 32
+    # `make dev` generates it; without one the agent answers 503.
+    assert token.partition(":-")[2].rstrip("}") == ""
