@@ -10,6 +10,7 @@ from typing import Deque, Dict, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException, Request
+from runtime_secrets import describe_unusable_secret, get_secret
 from service_auth import tokens_match
 
 _INVESTIGATE_RATE_PER_MIN = 30
@@ -18,7 +19,7 @@ _RATE_LIMIT_WINDOW_SEC = 60.0
 
 
 def investigate_auth_token() -> str:
-    return os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
+    return get_secret("INVESTIGATE_AUTH_TOKEN")
 
 
 @dataclass(frozen=True)  # pragma: allowlist secret
@@ -75,7 +76,7 @@ def authenticate_request(
     if not service_token:
         raise HTTPException(
             status_code=503,
-            detail="Service authentication is not configured",
+            detail=describe_unusable_secret("INVESTIGATE_AUTH_TOKEN"),
         )
 
     token = extract_bearer_token(request)

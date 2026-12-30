@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 # Host default uses compose-published bolt port (7688). In-container URI is set by compose.
 NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7688")
 NEO4J_USERNAME = os.getenv("NEO4J_USERNAME", "neo4j")
-NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "localdev")
+NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")  # pragma: allowlist secret
 NEO4J_DATABASE = os.getenv("NEO4J_DATABASE", "neo4j")
 
 _driver: Optional[Driver] = None

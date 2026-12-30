@@ -28,15 +28,22 @@ from typing import Dict, List, Optional
 
 import httpx
 import investigation_lifecycle as _il
+import simple_mode_auth as sma
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-import simple_mode_auth as sma
 from memory.neo4j_conn import NEO4J_DATABASE, get_driver
 from memory.retrieval import EpisodeRetriever
 from memory.store import EpisodeStore
 from pydantic import BaseModel
 from report import clean_and_extract
+from runtime_secrets import (
+    describe_unusable_secret,
+    get_secret,
+    redact,
+    register_session_secret,
+    seal_platform_secrets,
+)
 from tool_output_sanitize import sanitize_tool_end_payload
 
 logger = logging.getLogger(__name__)
@@ -51,8 +58,8 @@ if sma.investigate_auth_token():
     )
 else:
     logger.error(
-        "INVESTIGATE_AUTH_TOKEN is not set; protected routes return HTTP 503 "
-        "until the token is configured (see sre-agent README and .env.example)"
+        "%s. Protected routes return HTTP 503 until then",
+        describe_unusable_secret("INVESTIGATE_AUTH_TOKEN"),
     )
 
 _DEFAULT_SESSIONS_ROOT = "/tmp/sessions"
@@ -153,7 +160,7 @@ os.environ.setdefault("CLAUDE_CONFIG_DIR", "/data/agent-sessions")
 # Agent run persistence helpers (best-effort; never raise)
 # ---------------------------------------------------------------------------
 
-from internal_http import internal_service_headers
+from internal_http import internal_service_headers, mint_team_token
 
 _CONFIG_SERVICE_URL = os.getenv("CONFIG_SERVICE_URL", "http://config-service:8080")
 _ORG_ID = os.getenv("OPENSRE_TENANT_ID", "local")
@@ -644,16 +651,10 @@ async def _simple_mode_auth_middleware(request: Request, call_next):
 
 @app.on_event("startup")
 async def _bootstrap_memory_schema():
-    import os
-
-    if not os.getenv("INTERNAL_SERVICE_SECRET", "").strip():
-        logger.error(
-            "INTERNAL_SERVICE_SECRET is not set; config-service internal API calls will fail"
-        )
-    if not os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip():
-        logger.error(
-            "INVESTIGATE_AUTH_TOKEN is not set; protected service routes fail closed with HTTP 503"
-        )
+    for name in ("INTERNAL_SERVICE_SECRET", "INVESTIGATE_AUTH_TOKEN"):
+        if not get_secret(name):
+            logger.error("%s; calls that need it fail", describe_unusable_secret(name))
+    seal_platform_secrets()
     try:
         _il.ensure_memory_schema()
     except Exception as e:
@@ -885,6 +886,15 @@ async def agent_background_task(
     # Per-request team token overrides static env for config-service auth.
     prev_team_token = os.environ.get("TEAM_TOKEN")
     thread_token = _team_token_by_thread.get(thread_id)
+    if not thread_token:
+        # Service-token caller: the service token is not a team credential.
+        try:
+            thread_token = await asyncio.to_thread(
+                mint_team_token, *_thread_tenancy(thread_id)
+            )
+            register_session_secret(thread_token)
+        except Exception as e:
+            logger.error("[BG] No team token for thread %s: %s", thread_id, e)
     if thread_token:
         os.environ["TEAM_TOKEN"] = thread_token
 
@@ -1023,7 +1033,7 @@ async def agent_background_task(
             async for event in session.execute(prompt, images=images):
                 event_count += 1
                 event_type = event.type
-                data = event.data if isinstance(event.data, dict) else {}
+                data = redact(event.data) if isinstance(event.data, dict) else {}
 
                 _collect_tool_call(run_tool_calls, {"type": event_type, "data": data})
 

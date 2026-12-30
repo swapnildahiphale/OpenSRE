@@ -45,36 +45,31 @@ def list_kubeconfig_contexts():
 
 
 def list_gateway_clusters():
-    """List remote clusters from config-service gateway."""
+    """List the team's remote clusters. Returns (clusters, error)."""
     import httpx
 
     config_url = os.environ.get("CONFIG_SERVICE_URL")
     if not config_url:
-        return []
-
-    headers = {}
+        return [], None
     team_token = os.environ.get("TEAM_TOKEN")
-    if team_token:
-        headers["Authorization"] = f"Bearer {team_token}"
-    else:
-        tenant_id = os.environ.get("OPENSRE_TENANT_ID")
-        team_id = os.environ.get("OPENSRE_TEAM_ID")
-        if tenant_id and team_id:
-            headers["X-Org-Id"] = tenant_id
-            headers["X-Team-Node-Id"] = team_id
+    if not team_token:
+        return [], "TEAM_TOKEN is not set"
 
     try:
-        url = f"{config_url.rstrip('/')}/api/v1/team/k8s-clusters"
-        with httpx.Client(timeout=10.0) as client:
-            response = client.get(url, headers=headers)
-        if response.status_code == 404 or response.status_code >= 400:
-            return []
-        clusters = response.json()
-        for c in clusters:
-            c["mode"] = "gateway (remote)"
-        return clusters or []
-    except Exception:
-        return []
+        response = httpx.get(
+            f"{config_url.rstrip('/')}/api/v1/team/k8s-clusters",
+            headers={"Authorization": f"Bearer {team_token}"},
+            timeout=10.0,
+        )
+        response.raise_for_status()
+        clusters = response.json() or []
+    except httpx.HTTPStatusError as e:
+        return [], f"config-service returned HTTP {e.response.status_code}"
+    except (httpx.HTTPError, ValueError) as e:
+        return [], f"config-service request failed: {type(e).__name__}"
+    for c in clusters:
+        c["mode"] = "gateway (remote)"
+    return clusters, None
 
 
 def main():
@@ -83,7 +78,9 @@ def main():
     args = parser.parse_args()
 
     # Try both sources
-    gateway_clusters = list_gateway_clusters()
+    gateway_clusters, gateway_error = list_gateway_clusters()
+    if gateway_error:
+        print(f"Error: could not list gateway clusters: {gateway_error}", file=sys.stderr)
     kubeconfig_contexts = list_kubeconfig_contexts()
 
     if args.json:
@@ -91,6 +88,7 @@ def main():
             json.dumps(
                 {
                     "gateway_clusters": gateway_clusters,
+                    "gateway_error": gateway_error,
                     "kubeconfig_contexts": kubeconfig_contexts,
                 },
                 indent=2,
@@ -128,7 +126,7 @@ def main():
             print("Use these contexts with: kubectl --context <CONTEXT_NAME>")
             print("Or run scripts without --cluster-id to use the active context.")
 
-    if not gateway_clusters and not kubeconfig_contexts:
+    if not gateway_clusters and not kubeconfig_contexts and not gateway_error:
         print("No K8s clusters found.")
         print("  - For local: ensure ~/.kube/config exists")
         print("  - For remote: configure K8S_GATEWAY_URL and register clusters")

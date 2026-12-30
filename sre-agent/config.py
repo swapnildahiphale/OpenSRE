@@ -5,9 +5,7 @@ Fetches team-specific config (system prompts, tools, subagents) from the
 config_service at sandbox startup. This enables per-team customization of
 agent behavior without rebuilding the image.
 
-Auth priority:
-1. TEAM_TOKEN env var → Bearer token auth (resolves correct org/team via routing)
-2. OPENSRE_TENANT_ID + OPENSRE_TEAM_ID → X-Org-Id/X-Team-Node-Id headers
+Auth: a team bearer token, which decides the org and team.
 """
 
 import os
@@ -190,33 +188,22 @@ def _parse_agents(raw_agents: dict) -> dict[str, AgentConfig]:
     return agents
 
 
-def load_team_config() -> TeamConfig:
+def load_team_config(team_token: Optional[str] = None) -> TeamConfig:
     """
     Load team config from config_service. Raises on failure.
 
-    Auth priority:
-    1. TEAM_TOKEN → Bearer auth (token encodes correct org/team from routing)
-    2. OPENSRE_TENANT_ID + OPENSRE_TEAM_ID → header-based auth
+    The org and team come from the token (``team_token`` or TEAM_TOKEN).
+    config-service does not accept identity headers.
     """
-    team_token = os.getenv("TEAM_TOKEN")
-    tenant_id = os.getenv("OPENSRE_TENANT_ID")
-    team_id = os.getenv("OPENSRE_TEAM_ID")
+    token = team_token or os.getenv("TEAM_TOKEN")
+    if not token:
+        raise RuntimeError("No team token (TEAM_TOKEN). Cannot load team configuration.")
 
-    url = f"{CONFIG_SERVICE_URL}/api/v1/config/me/effective"
-
-    if team_token:
-        # Preferred: Bearer token auth (resolves correct org/team via routing)
-        headers = {"Authorization": f"Bearer {team_token}"}
-    elif tenant_id and team_id:
-        # Fallback: direct header auth
-        headers = {"X-Org-Id": tenant_id, "X-Team-Node-Id": team_id}
-    else:
-        raise RuntimeError(
-            "Either TEAM_TOKEN or both OPENSRE_TENANT_ID and "
-            "OPENSRE_TEAM_ID must be set. Cannot load team configuration."
-        )
-
-    resp = httpx.get(url, headers=headers, timeout=10.0)
+    resp = httpx.get(
+        f"{CONFIG_SERVICE_URL}/api/v1/config/me/effective",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=10.0,
+    )
     resp.raise_for_status()
 
     data = resp.json()
