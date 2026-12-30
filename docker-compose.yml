@@ -72,6 +72,8 @@ services:
       LOG_FORMAT: console
       ENV_FILE_PATH: /repo/.env  # Path to .env file for write-back
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
+      # Set in .env (see .env.example — config_service/scripts/generate-encryption-key.py).
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}  # pragma: allowlist secret
     ports:
       - "8081:8080"
     volumes:

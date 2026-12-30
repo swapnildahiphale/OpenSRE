@@ -29,12 +29,14 @@ kubectl create namespace opensre
 # Generate once: openssl rand -hex 32
 INTERNAL_SECRET="$(openssl rand -hex 32)"
 INVESTIGATE_TOKEN="$(openssl rand -hex 32)"
+ENCRYPTION_KEY="$(python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
 
 kubectl create secret generic opensre-config-service-env -n opensre \
   --from-literal=DATABASE_URL='postgresql://opensre:YOUR_PASSWORD@opensre-postgresql:5432/opensre' \
   --from-literal=ADMIN_TOKEN='change-me' \
   --from-literal=TOKEN_PEPPER='change-me' \
   --from-literal=IMPERSONATION_JWT_SECRET='change-me' \
+  --from-literal=ENCRYPTION_KEY="${ENCRYPTION_KEY}" \
   --from-literal=INTERNAL_SERVICE_SECRET="${INTERNAL_SECRET}" \
   --from-literal=ADMIN_AUTH_MODE=token \
   --from-literal=TEAM_AUTH_MODE=token
