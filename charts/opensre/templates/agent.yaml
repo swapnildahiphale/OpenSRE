@@ -68,10 +68,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
-  # ConfigMap for per-sandbox Envoy config
+  # Per-sandbox credentials. The agent never reads them back, and Kubernetes
+  # deletes them with the Sandbox that owns them.
   - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "create", "update", "delete"]
+    resources: ["secrets"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

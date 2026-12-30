@@ -65,5 +65,7 @@ ESO: jwt secret. Self-hosted: opensre-sre-agent-env (optional secrets.sandboxTok
     secretKeyRef:
       name: {{ $st.secretName | default .Values.secrets.sreAgentEnv | quote }}  # pragma: allowlist secret
       key: {{ $st.secretKey | quote }}
+{{- else }}
+{{- fail "Sandbox mode with externalSecrets.enabled needs externalSecrets.contract.jwtSecret.enabled=true: it provides INVESTIGATE_AUTH_TOKEN and SANDBOX_TOKEN_SECRET" }}{{- /* pragma: allowlist secret */}}
 {{- end }}
 {{- end }}

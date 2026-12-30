@@ -26,7 +26,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import httpx
 from auth import generate_sandbox_jwt
@@ -41,8 +41,9 @@ from sandbox_manager import (
     SandboxInfo,
     SandboxInterruptError,
     SandboxManager,
+    SandboxNotClaimedError,
 )
-from service_auth import bearer_token, tokens_match
+from service_auth import bearer_token, reject_short_token, tokens_match
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,9 @@ _investigation_semaphore = asyncio.Semaphore(MAX_CONCURRENT_INVESTIGATIONS)
 # Service-to-service auth for /investigate and /interrupt (fail-closed).
 INVESTIGATE_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
 
-if not INVESTIGATE_AUTH_TOKEN:
+if INVESTIGATE_AUTH_TOKEN:
+    reject_short_token("opensre-agent", INVESTIGATE_AUTH_TOKEN)
+else:
     logger.error(
         "INVESTIGATE_AUTH_TOKEN is not set; /investigate and /interrupt fail closed with HTTP 503"
     )
@@ -511,6 +514,7 @@ def create_investigation_stream(
     is_new: bool,
     images: Optional[List[dict]] = None,
     file_downloads: Optional[List[dict]] = None,
+    replace_sandbox: Optional[Callable[[], SandboxInfo]] = None,  # pragma: allowlist secret
 ):
     """
     Create a streaming SSE generator for investigation execution.
@@ -524,7 +528,18 @@ def create_investigation_stream(
         images: Optional list of image data dicts (type, media_type, data, filename)
         file_downloads: Optional list of file download info for sandbox to fetch via proxy
                        Each dict has: {token, filename, size, proxy_url}
+        replace_sandbox: Creates a new sandbox if this one has lost its claim
     """
+
+    def execute():
+        args = (prompt, images, file_downloads)
+        try:
+            return sandbox_manager.execute_in_sandbox(sandbox_info, *args)  # pragma: allowlist secret
+        except SandboxNotClaimedError as e:
+            if replace_sandbox is None:
+                raise
+            print(f"♻️  Replacing sandbox for thread {thread_id}: {e}")
+            return sandbox_manager.execute_in_sandbox(replace_sandbox(), *args)
 
     def stream():
         # Don't emit sandbox status to Slack - it's an implementation detail
@@ -539,9 +554,7 @@ def create_investigation_stream(
                     f"📎 [STREAM] Sending {len(file_downloads)} file download(s) to sandbox"
                 )
             # Execute in sandbox (streaming SSE)
-            response = sandbox_manager.execute_in_sandbox(
-                sandbox_info, prompt, images, file_downloads
-            )
+            response = execute()
             print(
                 f"✅ [STREAM] Got response object (status={response.status_code}), starting to stream for thread {thread_id}"
             )
@@ -620,6 +633,15 @@ async def investigate(request: InvestigateRequest, raw_request: Request):
         return await _investigate_inner(request)
 
 
+def _sandbox_ttl_hours() -> float:
+    """SANDBOX_TTL_MINUTES in hours; 2 hours if unset or out of range."""
+    try:
+        ttl_minutes = int(os.getenv("SANDBOX_TTL_MINUTES", "120"))
+    except ValueError:
+        ttl_minutes = 120
+    return (ttl_minutes if 1 <= ttl_minutes <= 1440 else 120) / 60
+
+
 async def _investigate_inner(request: InvestigateRequest):
     """Inner investigation logic, called under semaphore."""
 
@@ -635,6 +657,17 @@ async def _investigate_inner(request: InvestigateRequest):
     team_id = request.team_id or os.getenv("DEFAULT_TEAM_ID", "local")
     team_token = request.team_token  # For config-driven agents (may be None)
 
+    def replace_sandbox() -> SandboxInfo:  # pragma: allowlist secret
+        jwt_token, _ = get_or_create_session_jwt(thread_id, tenant_id, team_id)
+        return sandbox_manager.replace_unclaimed_sandbox(
+            thread_id,
+            tenant_id=tenant_id,
+            team_id=team_id,
+            ttl_hours=_sandbox_ttl_hours(),
+            jwt_token=jwt_token,
+            team_token=team_token,
+        )
+
     # Create/reuse sandbox
     sandbox_info = sandbox_manager.get_sandbox(thread_id)
 
@@ -645,14 +678,7 @@ async def _investigate_inner(request: InvestigateRequest):
         # Check if warm pool is enabled
         use_warm_pool = os.getenv("USE_WARM_POOL", "false").lower() == "true"
 
-        # Sandbox TTL — configurable via env var (default: 120 minutes = 2 hours)
-        try:
-            ttl_minutes = int(os.getenv("SANDBOX_TTL_MINUTES", "120"))
-            if not (1 <= ttl_minutes <= 1440):
-                ttl_minutes = 120
-        except ValueError:
-            ttl_minutes = 120
-        ttl_hours = ttl_minutes / 60
+        ttl_hours = _sandbox_ttl_hours()
 
         # Create new sandbox with session JWT
         print(
@@ -719,11 +745,7 @@ async def _investigate_inner(request: InvestigateRequest):
         is_new = False
 
         # Reset idle timeout — extend sandbox lifetime on activity
-        try:
-            ttl_minutes = int(os.getenv("SANDBOX_TTL_MINUTES", "120"))
-        except (ValueError, TypeError):
-            ttl_minutes = 120
-        sandbox_manager.reset_sandbox_ttl(thread_id, ttl_hours=ttl_minutes / 60)
+        sandbox_manager.reset_sandbox_ttl(thread_id, ttl_hours=_sandbox_ttl_hours())
 
     # Convert images to dict format if provided
     images_list = None
@@ -766,6 +788,7 @@ async def _investigate_inner(request: InvestigateRequest):
         is_new,
         images_list,
         file_downloads,
+        replace_sandbox,
     )
 
     return StreamingResponse(
@@ -866,6 +889,9 @@ async def answer_question(request: AnswerRequest):
     except SandboxAuthError as e:
         logger.error(f"❌ [ANSWER] {e}")
         raise HTTPException(502, str(e))
+    except SandboxNotClaimedError as e:
+        logger.error(f"❌ [ANSWER] {e}")
+        raise HTTPException(404, str(e))
     except SandboxExecutionError as e:
         error_msg = str(e)
         logger.error(f"❌ [ANSWER] Failed to forward to sandbox: {error_msg}")

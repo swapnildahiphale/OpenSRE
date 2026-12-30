@@ -32,6 +32,7 @@ from typing import Dict, List, Optional
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel
+from sandbox_tokens import NOT_CLAIMED
 from service_auth import bearer_token, tokens_match
 
 sys.path.insert(0, "/app")
@@ -78,7 +79,7 @@ def verify_sandbox_auth(request: Request) -> None:
     """Accept only the credential issued to this sandbox."""
     token = bearer_token(request)
     if not _sandbox_auth_token:
-        raise HTTPException(status_code=403, detail="Sandbox has not been claimed")
+        raise HTTPException(status_code=403, detail=NOT_CLAIMED)
     if not tokens_match(token, _sandbox_auth_token):
         raise HTTPException(status_code=403, detail="Invalid sandbox credential")
 
@@ -160,6 +161,8 @@ class ClaimRequest(BaseModel):
     configured_integrations: Optional[str] = (
         None  # JSON list of configured integrations (non-sensitive metadata)
     )
+    k8s_gateway_url: Optional[str] = None
+    k8s_gateway_token: Optional[str] = None  # Scoped to this sandbox's org
 
 
 class ExecuteResponse(BaseModel):
@@ -229,7 +232,8 @@ async def claim_sandbox(
 
     # Atomic check-and-claim under lock to prevent race between concurrent requests
     async with _claim_lock:
-        if jwt_path.exists() and jwt_path.read_text().strip():
+        # Not the JWT file: it outlives a container restart, the credential does not.
+        if _sandbox_auth_token:
             raise HTTPException(
                 status_code=409,
                 detail="Sandbox already claimed",
@@ -255,6 +259,9 @@ async def claim_sandbox(
         os.environ["TEAM_TOKEN"] = request.team_token
     if request.configured_integrations:
         os.environ["CONFIGURED_INTEGRATIONS"] = request.configured_integrations
+    if request.k8s_gateway_url and request.k8s_gateway_token:
+        os.environ["K8S_GATEWAY_URL"] = request.k8s_gateway_url
+        os.environ["K8S_GATEWAY_TOKEN"] = request.k8s_gateway_token
 
     print(
         f"🔑 [CLAIM] Sandbox claimed for thread {request.thread_id} "

@@ -42,6 +42,12 @@ spec:
               value: {{ .Values.services.agent.sandbox.namespace | default .Values.namespace | quote }}  # pragma: allowlist secret
 {{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
 {{- include "opensre.sandboxTokenSecretEnv" . | nindent 12 }}
+{{- if .Values.services.k8sGateway.enabled }}
+            # Sandboxes reach k8s-gateway through the router's /gateway routes
+            - name: K8S_GATEWAY_URL
+              value: {{ printf "http://opensre-k8s-gateway.%s.svc.cluster.local:%v" .Values.namespace .Values.services.k8sGateway.servicePort | quote }}  # pragma: allowlist secret
+{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
+{{- end }}
           readinessProbe:
             httpGet:
               path: /healthz

@@ -17,6 +17,16 @@ spec:
             matchLabels:
               app: opensre-agent
               component: server
+        {{- if .Values.services.k8sGateway.enabled }}
+        # For the router's /gateway routes, which need a sandbox's gateway token.
+        # Everything else on the router still needs INVESTIGATE_AUTH_TOKEN.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.services.agent.sandbox.namespace | default .Values.namespace }}  # pragma: allowlist secret
+          podSelector:
+            matchLabels:
+              opensre.in/isolation: sandbox
+        {{- end }}
       ports:
         - protocol: TCP
           port: {{ .Values.services.sandboxRouter.servicePort }}

@@ -15,12 +15,14 @@
 import asyncio
 import os
 import re
+from typing import Annotated
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from sandbox_tokens import load_token_secret, sandbox_token
-from service_auth import assert_startup_auth_config, verify_service_auth
+from pydantic import BaseModel, Field
+from sandbox_tokens import load_token_secret, sandbox_token, verify_gateway_token
+from service_auth import assert_startup_auth_config, bearer_token, verify_service_auth
 
 # Initialize the FastAPI application
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -34,6 +36,14 @@ ALLOWED_SANDBOX_PORTS = frozenset({DEFAULT_SANDBOX_PORT})  # pragma: allowlist s
 SANDBOX_NAMESPACE = os.getenv("SANDBOX_NAMESPACE", "").strip()
 if not SANDBOX_NAMESPACE or not SANDBOX_NAMESPACE.replace("-", "").isalnum():
     raise SystemExit("sandbox-router: SANDBOX_NAMESPACE must be set to a valid DNS label")
+
+# Optional k8s-gateway, reachable from sandboxes only through /gateway below.
+K8S_GATEWAY_URL = os.getenv("K8S_GATEWAY_URL", "").strip().rstrip("/")
+_INTERNAL_SERVICE_SECRET = os.getenv("INTERNAL_SERVICE_SECRET", "").strip()
+if K8S_GATEWAY_URL and not _INTERNAL_SERVICE_SECRET:
+    raise SystemExit(
+        "sandbox-router: INTERNAL_SERVICE_SECRET is required when K8S_GATEWAY_URL is set"
+    )
 
 _SANDBOX_ID_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,61}[a-z0-9]$")
 _ALLOWED_SANDBOX_PREFIXES = ("investigation-", "claim-")
@@ -54,6 +64,7 @@ _HOP_BY_HOP_HEADERS = frozenset(
 _ROUTER_CONTROL_HEADERS = frozenset(
     {
         "x-sandbox-id",
+        "x-sandbox-uid",
         "x-sandbox-port",
         "x-sandbox-namespace",
     }
@@ -67,7 +78,7 @@ client = httpx.AsyncClient(
 )
 
 
-def _validate_routing_headers(request: Request) -> tuple[str, int]:
+def _validate_routing_headers(request: Request) -> tuple[str, str, int]:
     sandbox_id = request.headers.get("X-Sandbox-ID", "").strip()
     if not sandbox_id:
         raise HTTPException(status_code=400, detail="X-Sandbox-ID header is required.")
@@ -93,10 +104,14 @@ def _validate_routing_headers(request: Request) -> tuple[str, int]:
     if port not in ALLOWED_SANDBOX_PORTS:
         raise HTTPException(status_code=400, detail="Sandbox port is not allowed.")
 
-    return sandbox_id, port
+    sandbox_uid = request.headers.get("X-Sandbox-UID", "").strip()
+    if not sandbox_uid:
+        raise HTTPException(status_code=400, detail="X-Sandbox-UID header is required.")
+
+    return sandbox_id, sandbox_uid, port
 
 
-def _upstream_headers(request: Request, sandbox_id: str) -> dict[str, str]:
+def _upstream_headers(request: Request, sandbox_id: str, sandbox_uid: str) -> dict[str, str]:
     """Copy end-to-end headers, replacing the caller's credential.
 
     The caller's Authorization is the shared service token, which must never
@@ -114,7 +129,7 @@ def _upstream_headers(request: Request, sandbox_id: str) -> dict[str, str]:
         | {"authorization"}
     )
     headers = {k: v for k, v in request.headers.items() if k.lower() not in dropped}
-    token = sandbox_token(_TOKEN_SECRET, SANDBOX_NAMESPACE, sandbox_id)
+    token = sandbox_token(_TOKEN_SECRET, SANDBOX_NAMESPACE, sandbox_id, sandbox_uid)
     headers["Authorization"] = f"Bearer {token}"
     return headers
 
@@ -123,6 +138,73 @@ def _upstream_headers(request: Request, sandbox_id: str) -> dict[str, str]:
 async def health_check():
     """A simple health check endpoint that always returns 200 OK."""
     return {"status": "ok"}
+
+
+class GatewayCommand(BaseModel):
+    """Body of k8s-gateway's POST /internal/execute."""
+
+    cluster_id: str
+    org_id: str
+    command: str
+    params: dict = {}
+    timeout: Annotated[float, Field(gt=0, le=300)] = 30.0
+
+
+def _gateway_org(request: Request) -> str:
+    """Return the org a sandbox's gateway token was issued for."""
+    claims = verify_gateway_token(_TOKEN_SECRET, SANDBOX_NAMESPACE, bearer_token(request))
+    if claims is None:
+        raise HTTPException(status_code=403, detail="Invalid or expired sandbox gateway token")
+    return claims["org"]
+
+
+async def _call_gateway(
+    method: str, path: str, org: str, requested_org: str, timeout: float, **kwargs
+) -> Response:
+    """Forward to k8s-gateway with the internal secret, which sandboxes never see."""
+    if requested_org != org:
+        raise HTTPException(
+            status_code=403, detail="Sandbox is not authorized for this organization"
+        )
+    if not K8S_GATEWAY_URL:
+        raise HTTPException(status_code=503, detail="k8s-gateway is not configured")
+    try:
+        upstream = await client.request(
+            method,
+            f"{K8S_GATEWAY_URL}{path}",
+            headers={"X-Internal-Service": _INTERNAL_SERVICE_SECRET},
+            timeout=timeout,
+            **kwargs,
+        )
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="k8s-gateway timed out")
+    except httpx.HTTPError as e:
+        print(f"ERROR: cannot reach k8s-gateway: {e}")
+        raise HTTPException(status_code=502, detail="Cannot reach k8s-gateway")
+    return Response(
+        content=upstream.content,
+        status_code=upstream.status_code,
+        media_type=upstream.headers.get("content-type"),
+    )
+
+
+@app.post("/gateway/internal/execute")
+async def gateway_execute(body: GatewayCommand, org: str = Depends(_gateway_org)):
+    """Run a command on a remote cluster for the calling sandbox's org."""
+    return await _call_gateway(
+        "POST",
+        "/internal/execute",
+        org,
+        body.org_id,
+        body.timeout + 5,
+        json=body.model_dump(),
+    )
+
+
+@app.get("/gateway/internal/clusters")
+async def gateway_clusters(org_id: str = "", org: str = Depends(_gateway_org)):
+    """List the remote clusters of the calling sandbox's org."""
+    return await _call_gateway("GET", "/internal/clusters", org, org_id, 10, params={"org_id": org})
 
 
 @app.api_route(
@@ -134,7 +216,7 @@ async def proxy_request(request: Request, full_path: str):
     """
     Authenticated proxy to a validated sandbox pod in the configured namespace.
     """
-    sandbox_id, port = _validate_routing_headers(request)
+    sandbox_id, sandbox_uid, port = _validate_routing_headers(request)
 
     target_url = httpx.URL(
         scheme="http",
@@ -145,7 +227,7 @@ async def proxy_request(request: Request, full_path: str):
     print(f"Proxying request for sandbox '{sandbox_id}' to URL: {target_url}")
 
     request_body = await request.body()
-    headers = _upstream_headers(request, sandbox_id)
+    headers = _upstream_headers(request, sandbox_id, sandbox_uid)
     upstream_url = target_url.copy_with(query=request.url.query.encode() or None)
 
     for attempt in range(RETRY_COUNT):
