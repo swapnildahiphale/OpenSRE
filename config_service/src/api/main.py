@@ -2,7 +2,7 @@ import os
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, StatementError
 
 from src.api.routes.admin import router as admin_router
 from src.api.routes.audit import router as audit_router
@@ -54,6 +54,15 @@ def create_app() -> FastAPI:
         _request: Request, exc: EncryptionError
     ) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(StatementError)
+    async def failed_statement_handler(
+        request: Request, exc: StatementError
+    ) -> JSONResponse:
+        # SQLAlchemy wraps errors raised while it encrypts a value for a write.
+        if isinstance(exc.orig, EncryptionError):
+            return await encryption_error_handler(request, exc.orig)
+        raise exc
 
     @app.exception_handler(ServiceMisconfiguredError)
     async def misconfigured_handler(

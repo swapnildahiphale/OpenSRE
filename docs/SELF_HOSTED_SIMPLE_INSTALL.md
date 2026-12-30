@@ -202,7 +202,7 @@ What a missing value looks like:
 |---------|--------|
 | `INTERNAL_SERVICE_SECRET` or `INVESTIGATE_AUTH_TOKEN` key missing from its Secret | Pods that reference it stay in `CreateContainerConfigError`. config-service itself starts, and its internal routes return **503** |
 | Value is a placeholder | The pod starts, logs which secret to replace, and the affected routes return **503** |
-| `ENCRYPTION_KEY` missing | config-service starts. Reading or saving an encrypted credential returns **503** |
+| `ENCRYPTION_KEY` missing or not a Fernet key | config-service starts. Reading or saving an encrypted credential returns **503** |
 | `ENCRYPTION_KEY` changed | Credentials saved with the old key cannot be read; see below |
 | External Secrets on, but no contract provides a secret | `helm template` / `helm upgrade` fails with the name of the secret |
 

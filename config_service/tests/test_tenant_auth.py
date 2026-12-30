@@ -513,6 +513,27 @@ def rotated_key(ctx, monkeypatch):
     return "/api/v1/admin/orgs/acme/integrations"  # pragma: allowlist secret
 
 
+@pytest.mark.parametrize("key", [None, "not-a-fernet-key"])
+def test_saving_a_credential_without_a_usable_key_is_503(ctx, monkeypatch, key):
+    if key is None:
+        monkeypatch.delenv("ENCRYPTION_KEY")
+    else:
+        monkeypatch.setenv("ENCRYPTION_KEY", key)
+    monkeypatch.setattr(encryption, "_encryption_service", None)
+    r = ctx.put(
+        "/api/v1/admin/orgs/acme/integrations/datadog",  # pragma: allowlist secret
+        headers=bearer("acme-admin.s"),  # pragma: allowlist secret
+        json={"config": {"api_key": "new"}},  # pragma: allowlist secret
+    )
+    assert r.status_code == 503 and "ENCRYPTION_KEY" in r.json()["detail"]
+    r = ctx.post(
+        "/api/v1/internal/slack/installations",
+        headers=internal(SECRET),  # pragma: allowlist secret
+        json={"team_id": "T9", "bot_token": "xoxb-new"},  # pragma: allowlist secret
+    )
+    assert r.status_code == 503 and "ENCRYPTION_KEY" in r.json()["detail"]
+
+
 def test_undecryptable_credential_can_be_entered_again(ctx, rotated_key):
     read = "/api/v1/internal/credentials/acme/pd"
     service = internal(service_token("acme"))
