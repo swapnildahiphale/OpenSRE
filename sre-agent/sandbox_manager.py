@@ -1002,8 +1002,8 @@ static_resources:
 
         Extends the sandbox lifetime by a full TTL period from the current time.
         Handles both naming conventions:
-        - claim-* (warm pool): patches SandboxClaim.spec.lifecycle.shutdownTime
         - investigation-* (direct): patches Sandbox.spec.shutdownTime
+        - claim-* (warm pool): patches SandboxClaim.spec.lifecycle.shutdownTime
 
         Non-fatal: logs a warning on failure but doesn't break the follow-up flow.
         """
@@ -1013,15 +1013,7 @@ static_resources:
 
         template_namespace = os.getenv("WARMPOOL_TEMPLATE_NAMESPACE", "opensre-prod")
 
-        # Try claim-* (warm pool) first, then investigation-* (direct)
         patches = [
-            (
-                f"claim-{thread_id}",
-                "extensions.agents.x-k8s.io",
-                "sandboxclaims",
-                template_namespace,
-                {"spec": {"lifecycle": {"shutdownTime": new_shutdown_time}}},
-            ),
             (
                 f"investigation-{thread_id}",
                 "agents.x-k8s.io",
@@ -1029,8 +1021,16 @@ static_resources:
                 self.namespace,
                 {"spec": {"shutdownTime": new_shutdown_time}},
             ),
+            (
+                f"claim-{thread_id}",
+                "extensions.agents.x-k8s.io",
+                "sandboxclaims",
+                template_namespace,
+                {"spec": {"lifecycle": {"shutdownTime": new_shutdown_time}}},
+            ),
         ]
 
+        failures = []
         for name, group, plural, namespace, body in patches:
             try:
                 self.custom_api.patch_namespaced_custom_object(
@@ -1046,12 +1046,12 @@ static_resources:
                 )
                 return True
             except ApiException as e:
-                if e.status == 404:
-                    continue
-                print(f"⚠️ Failed to reset TTL for {name}: {e}")
-                return False
+                failures.append(f"{plural}/{name}: HTTP {e.status}")
+                # 403: the Role only covers sandboxclaims when the warm pool is on
+                if e.status not in (403, 404):
+                    break
 
-        print(f"⚠️ No sandbox found to reset TTL for thread {thread_id}")
+        print(f"⚠️ Failed to reset TTL for thread {thread_id} ({', '.join(failures)})")
         return False
 
     def delete_sandbox(self, thread_id: str):
