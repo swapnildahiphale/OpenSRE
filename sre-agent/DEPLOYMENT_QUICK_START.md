@@ -71,7 +71,7 @@ For running locally with docker-compose (no Kubernetes):
 # From repo root
 cp .env.example .env
 # Edit .env with your API keys
-docker compose up -d
+make dev   # generates the platform secrets in .env, then starts the stack
 ```
 
 ---

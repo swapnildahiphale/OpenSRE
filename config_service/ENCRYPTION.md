@@ -33,7 +33,7 @@ The following database columns are transparently encrypted/decrypted:
 
 ### Development
 
-Generate a key and add to `.env`:
+`make dev` generates `ENCRYPTION_KEY` in the root `.env` when it is missing. To set one yourself:
 
 ```bash
 python scripts/generate-encryption-key.py
@@ -151,7 +151,9 @@ Set the environment variable:
 export ENCRYPTION_KEY=$(python scripts/generate-encryption-key.py | tail -1)
 ```
 
-### "Decryption failed: invalid token"
+### HTTP 503 or "Decryption failed: invalid token"
+
+Reads fail instead of returning ciphertext when a value cannot be decrypted:
 
 - Key has changed since data was encrypted
 - Data is corrupted

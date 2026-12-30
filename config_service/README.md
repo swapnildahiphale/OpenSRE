@@ -14,7 +14,27 @@ Hierarchical configuration management for OpenSRE agents and teams.
 
 Internal routes require a shared secret configured as **`INTERNAL_SERVICE_SECRET`** on the config-service process. Callers send it in the **`X-Internal-Service`** header (the secret value, not a service name). Verification is constant-time and fail-closed: if the secret is unset, routes return **503** and startup logs an error.
 
-Decrypted integration credentials (`GET /api/v1/internal/credentials/{org_id}/{integration_id}`) also require **`X-Org-Id`** to match `{org_id}` in the path and a configured **`ENCRYPTION_KEY`** (Fernet). When `ENCRYPTION_KEY` is unset, startup logs an error and credential reads return **503** with a clear message (not an opaque 500).
+Decrypted integration credentials (`GET /api/v1/internal/credentials/{org_id}/{integration_id}`) also require **`X-Org-Id`** to match `{org_id}` in the path and a configured **`ENCRYPTION_KEY`** (Fernet). When `ENCRYPTION_KEY` is unset, or is not the key the data was written with, credential reads return **503** with a clear message.
+
+### Signed service tokens
+
+`X-Org-Id` is chosen by the caller, so on its own it does not limit the shared secret to one org. Callers should send a short-lived signed token in `X-Internal-Service` instead of the secret:
+
+| | |
+|---|---|
+| Format | JWT, HS256, signed with `INTERNAL_SERVICE_SECRET` |
+| Claims | `iss` = service name, `aud` = `opensre-config-service-internal`, `org_id`, `iat`, `exp` (at most 300 seconds after `iat`) |
+| Accepted on | `/internal/credentials/*` and `/internal/team-tokens`, for the token's org only. Other internal routes answer 403 to an org-bound token |
+
+Set `INTERNAL_CREDENTIALS_REQUIRE_SIGNED_TOKEN=1` to refuse the raw secret on the credentials route. sre-agent already sends signed tokens. The key is shared by all services, so a service that holds it can still sign for any org.
+
+`POST /api/v1/internal/team-tokens` exchanges a signed service token for a short-lived, read-only team token, which is what sre-agent uses to load a team's config.
+
+### Tenant identity
+
+Org and team come only from a verified credential (team token, admin token, or signed service token). `X-Org-Id` and `X-Team-Node-Id` never authenticate a request. An org admin can use `X-Org-Id` only for its own org. <!-- pragma: allowlist secret -->
+
+Secrets that match a value published in this repository, or a `change-me` style placeholder, count as unset.
 
 Generate `INTERNAL_SERVICE_SECRET` with `openssl rand -hex 32`. Generate `ENCRYPTION_KEY` with `python3 scripts/generate-encryption-key.py`. Docker Compose and Helm wire these — see repo root `.env.example` and `charts/opensre/README.md`.
 
@@ -215,7 +235,7 @@ Update organization settings (currently only telemetry preference).
 See `config/env.example`.
 
 Notable vars:
-- `TOKEN_PEPPER`: required (hashing for opaque team tokens, including SSO sessions)
+- `TOKEN_PEPPER`: required (hashing for opaque team tokens, including SSO sessions). Changing it invalidates every issued token
 - `ADMIN_TOKEN`: required if admin auth mode uses token
 - `SSO_CLIENT_SECRET`: Entra/OIDC client secret for web-console SSO (env only — not stored in DB)
 - `CONFIG_CACHE_BACKEND`: `memory` (default), `redis`, or `none`
