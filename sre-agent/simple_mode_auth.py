@@ -15,7 +15,7 @@ from typing import Deque, Dict, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException, Request
-from runtime_secrets import describe_unusable_secret, get_secret
+from runtime_secrets import describe_unusable_secret, get_secret, positive_number
 from service_auth import tokens_match
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,6 @@ _RATE_LIMIT_WINDOW_SEC = 60.0
 
 # A revoked team token keeps working for at most this long.
 _AUTH_CACHE_TTL_SEC = 30.0
-_KNOWN_GOOD_TTL_SEC = 3600.0  # pragma: allowlist secret
 _MAX_CACHED_TOKENS = 10_000
 
 
@@ -92,7 +91,6 @@ def _token_digest(token: str) -> str:
 
 
 _auth_cache = _TokenCache(_AUTH_CACHE_TTL_SEC)
-_known_good = _TokenCache(_KNOWN_GOOD_TTL_SEC)
 
 
 def _auth_me(
@@ -159,13 +157,13 @@ def authenticate_request(
             raw_token=token,
         )
 
-    client = request.client.host if request.client else "unknown"
-    if not _known_good.get(token):
-        _failed_logins.check(client)
-
+    if not token.isascii():
+        raise HTTPException(status_code=401, detail="Invalid token")
     data, status = _auth_me(token, config_service_url)
     if status in (401, 403):
+        client = request.client.host if request.client else "unknown"
         _failed_logins.record(client, token)
+        _failed_logins.check(client)
         raise HTTPException(status_code=401, detail="Invalid token")
     if status != 200 or not data:
         raise HTTPException(
@@ -173,7 +171,6 @@ def authenticate_request(
             detail="Cannot verify the token: config-service is unavailable",
             headers={"Retry-After": "5"},
         )
-    _known_good.put(token, True)  # pragma: allowlist secret
 
     org_id = (data.get("org_id") or "").strip() or (fallback_org_id or "").strip()
     team_node_id = (data.get("team_node_id") or "").strip()
@@ -250,8 +247,8 @@ class SlidingWindowRateLimiter:
 class FailedLoginLimiter:
     """Limits how many different bad tokens one client address may try.
 
-    Users behind the web console share its address, so a token that was accepted
-    recently skips this limit, and repeating one expired token counts once.
+    Users behind the web console share its address, so only a token that was verified
+    and refused is limited. Repeating one expired token counts once.
     """
 
     def __init__(self, max_tokens: int, window_seconds: float) -> None:
@@ -264,7 +261,7 @@ class FailedLoginLimiter:
         now = time.monotonic()
         with self._lock:
             recent = self._recent(client, now)
-            if len(recent) >= self._max_tokens:
+            if len(recent) > self._max_tokens:
                 raise _too_many_requests(
                     "Too many failed sign-in attempts",
                     min(recent.values()) + self._window_seconds - now,
@@ -326,21 +323,6 @@ class InvestigationSlots:
 
     def release(self, thread_id: str) -> None:
         self._slots.pop(thread_id, None)
-
-
-def positive_number(name: str, default: float) -> float:  # pragma: allowlist secret
-    """A positive number from the environment; the default when blank or invalid."""  # pragma: allowlist secret
-    raw = os.getenv(name, "").strip()
-    if not raw:
-        return default  # pragma: allowlist secret
-    try:
-        value = float(raw)
-    except ValueError:
-        value = math.nan
-    if math.isfinite(value) and value > 0:
-        return value
-    logger.error("%s=%r is not a positive number; using %g", name, raw, default)  # pragma: allowlist secret
-    return default  # pragma: allowlist secret
 
 
 def _build_rate_limiter(name: str, default: int) -> SlidingWindowRateLimiter:  # pragma: allowlist secret

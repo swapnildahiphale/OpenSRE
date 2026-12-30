@@ -70,7 +70,6 @@ def reset_simple_mode_rate_limiters():
     server_simple._investigation_slots = sma.build_investigation_slots()
     sma._failed_logins.clear()
     sma._auth_cache.clear()
-    sma._known_good.clear()
 
 
 @pytest.fixture(autouse=True)  # pragma: allowlist secret
