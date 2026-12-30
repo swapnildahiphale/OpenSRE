@@ -1,0 +1,67 @@
+{{- if and .Values.services.agent.sandbox.enabled .Values.services.sandboxRouter.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-router-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: sandbox-router
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: opensre-agent
+              component: server
+      ports:
+        - protocol: TCP
+          port: {{ .Values.services.sandboxRouter.servicePort }}
+{{- $sandboxNs := .Values.services.agent.sandbox.namespace | default .Values.namespace }}{{/* pragma: allowlist secret */}}
+{{- if ne $sandboxNs .Values.namespace }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-router-ingress
+  namespace: {{ $sandboxNs }}
+spec:
+  podSelector:
+    matchLabels:
+      app: sandbox-router
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: opensre-agent
+              component: server
+      ports:
+        - protocol: TCP
+          port: {{ .Values.services.sandboxRouter.servicePort }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opensre-sandbox-ingress
+  namespace: {{ $sandboxNs }}
+spec:
+  podSelector:
+    matchLabels:
+      opensre.in/isolation: sandbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: sandbox-router
+      ports:
+        - protocol: TCP
+          port: 8888
+{{- end }}

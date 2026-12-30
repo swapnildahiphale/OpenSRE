@@ -650,6 +650,19 @@ static_resources:
                                         "name": "CONFIG_SERVICE_URL",
                                         "value": f"http://opensre-config-service.{self.namespace}.svc.cluster.local:8080",
                                     },
+                                    # Service-to-service auth (router and agent callers)
+                                    *(
+                                        [
+                                            {
+                                                "name": "INVESTIGATE_AUTH_TOKEN",
+                                                "value": os.getenv(
+                                                    "INVESTIGATE_AUTH_TOKEN", ""
+                                                ).strip(),
+                                            }
+                                        ]
+                                        if os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
+                                        else []
+                                    ),
                                     # Claude SDK: route API requests through proxy
                                     # (proxy injects x-api-key header for Anthropic)
                                     {
@@ -1081,11 +1094,7 @@ static_resources:
                                 router_url = self.get_router_url()
                                 health_response = requests.get(
                                     f"{router_url}/health",
-                                    headers={
-                                        "X-Sandbox-ID": sandbox_name,
-                                        "X-Sandbox-Port": "8888",
-                                        "X-Sandbox-Namespace": self.namespace,
-                                    },
+                                    headers=self._router_headers(sandbox_name),
                                     timeout=5,
                                 )
                                 if health_response.status_code == 200:
@@ -1125,6 +1134,21 @@ static_resources:
         router_namespace = os.getenv("ROUTER_NAMESPACE", "opensre-prod")
         return f"http://sandbox-router-svc.{router_namespace}.svc.cluster.local:8080"
 
+    def _service_auth_headers(self) -> dict:
+        headers: dict = {}
+        auth_token = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
+        if auth_token:
+            headers["Authorization"] = f"Bearer {auth_token}"
+        return headers
+
+    def _router_headers(self, sandbox_name: str) -> dict:
+        return {
+            "X-Sandbox-ID": sandbox_name,
+            "X-Sandbox-Port": "8888",
+            "X-Sandbox-Namespace": self.namespace,
+            **self._service_auth_headers(),
+        }
+
     def execute_in_sandbox(
         self,
         sandbox_info: SandboxInfo,
@@ -1153,11 +1177,7 @@ static_resources:
         """
         router_url = self.get_router_url()
 
-        headers = {
-            "X-Sandbox-ID": sandbox_info.name,
-            "X-Sandbox-Port": "8888",
-            "X-Sandbox-Namespace": self.namespace,
-        }
+        headers = self._router_headers(sandbox_info.name)  # pragma: allowlist secret
 
         payload = {"prompt": prompt, "thread_id": sandbox_info.thread_id}
 
@@ -1212,11 +1232,7 @@ static_resources:
         """
         router_url = self.get_router_url()
 
-        headers = {
-            "X-Sandbox-ID": sandbox_info.name,
-            "X-Sandbox-Port": "8888",
-            "X-Sandbox-Namespace": self.namespace,
-        }
+        headers = self._router_headers(sandbox_info.name)  # pragma: allowlist secret  // pragma: allowlist secret
 
         payload = {"thread_id": sandbox_info.thread_id}
 
@@ -1251,11 +1267,7 @@ static_resources:
         """
         router_url = self.get_router_url()
 
-        headers = {
-            "X-Sandbox-ID": sandbox_info.name,
-            "X-Sandbox-Port": "8888",
-            "X-Sandbox-Namespace": self.namespace,
-        }
+        headers = self._router_headers(sandbox_info.name)
 
         payload = {"thread_id": sandbox_info.thread_id, "answers": answers}
 
@@ -1532,23 +1544,39 @@ static_resources:
         if configured_integrations:
             payload["configured_integrations"] = configured_integrations
 
-        # Build auth headers for /claim endpoint
-        claim_headers = {}
-        auth_token = os.getenv("INVESTIGATE_AUTH_TOKEN", "")
-        if auth_token:
-            claim_headers["Authorization"] = f"Bearer {auth_token}"
+        claim_headers = self._router_headers(sandbox_name)
+        router_url = self.get_router_url()
+        use_direct_claim = (
+            os.getenv("SANDBOX_CLAIM_DIRECT", "").lower() == "true"  # pragma: allowlist secret
+        )
 
-        # Try direct pod IP first (avoids DNS propagation delays)
+        def _post_claim(url: str) -> requests.Response:
+            return requests.post(url, json=payload, headers=claim_headers, timeout=10)
+
         for attempt in range(5):
+            if not use_direct_claim:
+                try:
+                    response = _post_claim(f"{router_url}/claim")
+                    response.raise_for_status()
+                    print(
+                        f"✅ Injected JWT into sandbox {sandbox_name} (via sandbox-router)"
+                    )
+                    return True  # pragma: allowlist secret
+                except requests.RequestException as e:  # pragma: allowlist secret
+                    if (
+                        isinstance(e, requests.exceptions.HTTPError)
+                        and e.response is not None
+                        and e.response.status_code == 409
+                    ):
+                        print(
+                            f"✅ JWT already injected into {sandbox_name} (409 = success)"
+                        )
+                        return True
+
             pod_ip = self._get_sandbox_pod_ip(sandbox_name)
             if pod_ip:
                 try:
-                    response = requests.post(
-                        f"http://{pod_ip}:8888/claim",
-                        json=payload,
-                        headers=claim_headers,
-                        timeout=10,
-                    )
+                    response = _post_claim(f"http://{pod_ip}:8888/claim")
                     response.raise_for_status()
                     print(
                         f"✅ Injected JWT into sandbox {sandbox_name} (direct pod IP {pod_ip})"

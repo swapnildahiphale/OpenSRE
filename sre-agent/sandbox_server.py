@@ -24,14 +24,15 @@ Streams structured events via SSE (Server-Sent Events) for slack-bot consumption
 
 import asyncio
 import os
-import secrets
 
 # Add /app to path for imports
 import sys
 from typing import Dict, List, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException
+
+from service_auth import assert_startup_auth_config, verify_service_auth
 from pydantic import BaseModel
 
 sys.path.insert(0, "/app")
@@ -44,6 +45,8 @@ app = FastAPI(
     description="Executes investigation agents in isolated sandbox with interrupt support",
     version="2.0.0",
 )
+
+assert_startup_auth_config("opensre-sandbox")
 
 # Global session manager: thread_id -> Agent session (InteractiveAgentSession)
 _sessions: Dict[str, InteractiveAgentSession] = {}
@@ -140,7 +143,7 @@ async def health():
     }
 
 
-@app.get("/sessions")
+@app.get("/sessions", dependencies=[Depends(verify_service_auth)])
 async def list_sessions():
     """List active sessions (for debugging)."""
     return {
@@ -150,13 +153,11 @@ async def list_sessions():
         ]
     }
 
-
-_CLAIM_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
 _claim_lock = asyncio.Lock()
 
 
-@app.post("/claim")
-async def claim_sandbox(request: ClaimRequest, raw_request: Request):
+@app.post("/claim", dependencies=[Depends(verify_service_auth)])
+async def claim_sandbox(request: ClaimRequest):
     """
     Claim a warm sandbox by injecting JWT and setting context.
 
@@ -170,19 +171,6 @@ async def claim_sandbox(request: ClaimRequest, raw_request: Request):
     """
     import stat
     from pathlib import Path
-
-    # Require service-to-service auth (same token as /investigate; fail-closed).
-    if not _CLAIM_AUTH_TOKEN:
-        raise HTTPException(
-            status_code=503,
-            detail="Service authentication is not configured",
-        )
-    auth_header = raw_request.headers.get("authorization", "")
-    if not auth_header.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
-    token = auth_header.split(" ", 1)[1].strip()
-    if not secrets.compare_digest(token, _CLAIM_AUTH_TOKEN):
-        raise HTTPException(status_code=403, detail="Invalid service token")
 
     jwt_path = Path("/tmp/sandbox-jwt")
 
@@ -428,7 +416,7 @@ def _download_files_from_proxy(
     return saved_paths
 
 
-@app.post("/execute")
+@app.post("/execute", dependencies=[Depends(verify_service_auth)])
 async def execute(request: ExecuteRequest):
     """
     Execute an investigation agent with the given prompt (streaming SSE).
@@ -553,7 +541,7 @@ async def execute(request: ExecuteRequest):
     )
 
 
-@app.post("/interrupt")
+@app.post("/interrupt", dependencies=[Depends(verify_service_auth)])
 async def interrupt(request: InterruptRequest):
     """
     Interrupt the current execution and stop.
@@ -607,7 +595,7 @@ async def interrupt(request: InterruptRequest):
     )
 
 
-@app.post("/answer")
+@app.post("/answer", dependencies=[Depends(verify_service_auth)])
 async def answer_question(request: AnswerRequest):
     """
     Receive answer to AskUserQuestion from main server.
@@ -630,7 +618,7 @@ async def answer_question(request: AnswerRequest):
         raise HTTPException(400, f"Failed to provide answer: {str(e)}")
 
 
-@app.post("/cleanup")
+@app.post("/cleanup", dependencies=[Depends(verify_service_auth)])
 async def cleanup_session(thread_id: str):
     """
     Manually cleanup a session (for testing/debugging).

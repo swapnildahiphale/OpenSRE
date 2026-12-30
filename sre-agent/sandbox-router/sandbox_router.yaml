@@ -40,6 +40,14 @@ spec:
       - name: router
         # IMPORTANT: Replace this with the full path to the router image you pushed.
         image: IMAGE_PLACEHOLDER
+        env:
+        - name: INVESTIGATE_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: opensre-jwt-secret
+              key: INVESTIGATE_AUTH_TOKEN
+        - name: SANDBOX_NAMESPACE
+          value: opensre-prod
         ports:
         - containerPort: 8080
         readinessProbe:

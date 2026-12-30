@@ -38,6 +38,12 @@ Use the provided `Dockerfile` to build and push the image to your container regi
 
 ```bash
 export SANDBOX_ROUTER_IMG=your_registry_path/sandbox-router:latest
+
+Build from the `sre-agent` directory (includes shared `service_auth.py`):
+
+```bash
+docker build -f sandbox-router/Dockerfile -t "${SANDBOX_ROUTER_IMG}" .
+```
 docker build -t $SANDBOX_ROUTER_IMG .
 docker push $SANDBOX_ROUTER_IMG
 ```

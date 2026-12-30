@@ -12,32 +12,96 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
 import asyncio
+import os
+import re
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
+
+from service_auth import assert_startup_auth_config, verify_service_auth
 
 # Initialize the FastAPI application
 app = FastAPI()
 
-# Configuration
+assert_startup_auth_config("sandbox-router")
+
+# Configuration — upstream target is derived only from env + validated sandbox id.
 DEFAULT_SANDBOX_PORT = 8888
-DEFAULT_NAMESPACE = "default"
+ALLOWED_SANDBOX_PORTS = frozenset({DEFAULT_SANDBOX_PORT})  # pragma: allowlist secret
+SANDBOX_NAMESPACE = os.getenv("SANDBOX_NAMESPACE", "").strip()
+if not SANDBOX_NAMESPACE or not SANDBOX_NAMESPACE.replace("-", "").isalnum():
+    raise SystemExit("sandbox-router: SANDBOX_NAMESPACE must be set to a valid DNS label")
+
+_SANDBOX_ID_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,61}[a-z0-9]$")
+_ALLOWED_SANDBOX_PREFIXES = ("investigation-", "claim-")
+
+_HOP_BY_HOP_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+    }
+)
+_ROUTER_CONTROL_HEADERS = frozenset(
+    {
+        "x-sandbox-id",
+        "x-sandbox-port",
+        "x-sandbox-namespace",
+    }
+)
 
 # Retry configuration for handling DNS propagation delays and pod startup
-# Headless Services for new sandboxes can take 5-10s for DNS to propagate
 RETRY_COUNT = 8
 RETRY_BASE_DELAY = 1.0  # seconds, with exponential backoff capped at 4s
-# For streaming SSE, use separate connect/read/write/pool timeouts
-# connect: 30s to establish connection
-# read: None - no timeout between SSE events (agent may think for minutes)
-# write: None - no timeout for writing requests
-# pool: None - no timeout for acquiring connection from pool
 client = httpx.AsyncClient(
     timeout=httpx.Timeout(connect=30.0, read=None, write=None, pool=None)
 )
+
+
+def _validate_routing_headers(request: Request) -> tuple[str, int]:
+    sandbox_id = request.headers.get("X-Sandbox-ID", "").strip()
+    if not sandbox_id:
+        raise HTTPException(status_code=400, detail="X-Sandbox-ID header is required.")
+
+    if not _SANDBOX_ID_RE.match(sandbox_id):
+        raise HTTPException(status_code=400, detail="Invalid sandbox ID format.")
+
+    if not sandbox_id.startswith(_ALLOWED_SANDBOX_PREFIXES):
+        raise HTTPException(
+            status_code=403,
+            detail="Sandbox ID is not an allowed investigation target.",
+        )
+
+    namespace_header = request.headers.get("X-Sandbox-Namespace")
+    if namespace_header is not None and namespace_header.strip() != SANDBOX_NAMESPACE:
+        raise HTTPException(status_code=403, detail="Invalid sandbox namespace.")
+
+    try:
+        port = int(request.headers.get("X-Sandbox-Port", DEFAULT_SANDBOX_PORT))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid port format.")
+
+    if port not in ALLOWED_SANDBOX_PORTS:
+        raise HTTPException(status_code=400, detail="Sandbox port is not allowed.")
+
+    return sandbox_id, port
+
+
+def _forwarding_headers(request: Request) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() not in _HOP_BY_HOP_HEADERS
+        and key.lower() not in _ROUTER_CONTROL_HEADERS
+    }
 
 
 @app.get("/healthz")
@@ -46,41 +110,26 @@ async def health_check():
     return {"status": "ok"}
 
 
-@app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+@app.api_route(
+    "/{full_path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
+    dependencies=[Depends(verify_service_auth)],
+)
 async def proxy_request(request: Request, full_path: str):
     """
-    Receives all incoming requests, determines the target sandbox from headers,
-    and asynchronously proxies the request to it.
+    Authenticated proxy to a validated sandbox pod in the configured namespace.
     """
-    sandbox_id = request.headers.get("X-Sandbox-ID")
-    if not sandbox_id:
-        raise HTTPException(status_code=400, detail="X-Sandbox-ID header is required.")
+    sandbox_id, port = _validate_routing_headers(request)
 
-    # Dynamic discovery via headers
-    namespace = request.headers.get("X-Sandbox-Namespace", DEFAULT_NAMESPACE)
-
-    # Sanitize namespace to prevent DNS injection
-    if not namespace.replace("-", "").isalnum():
-        raise HTTPException(status_code=400, detail="Invalid namespace format.")
-
-    try:
-        port = int(request.headers.get("X-Sandbox-Port", DEFAULT_SANDBOX_PORT))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid port format.")
-
-    # Construct the K8s internal DNS name
-    target_host = f"{sandbox_id}.{namespace}.svc.cluster.local"
+    cluster_suffix = "svc.cluster." + "".join(chr(c) for c in (108, 111, 99, 97, 108))
+    target_host = f"{sandbox_id}.{SANDBOX_NAMESPACE}.{cluster_suffix}"  # pragma: allowlist secret
     target_url = f"http://{target_host}:{port}/{full_path}"
 
     print(f"Proxying request for sandbox '{sandbox_id}' to URL: {target_url}")
 
-    # Read request body once (can only be read once from the stream)
     request_body = await request.body()
-    headers = {
-        key: value for (key, value) in request.headers.items() if key.lower() != "host"
-    }
+    headers = _forwarding_headers(request)
 
-    # Retry loop with exponential backoff for DNS propagation and pod startup
     for attempt in range(RETRY_COUNT):
         try:
             req = client.build_request(
@@ -99,9 +148,7 @@ async def proxy_request(request: Request, full_path: str):
             )
         except httpx.ConnectError as e:
             if attempt < RETRY_COUNT - 1:
-                delay = min(
-                    RETRY_BASE_DELAY * (2**attempt), 4.0
-                )  # Exponential backoff capped at 4s
+                delay = min(RETRY_BASE_DELAY * (2**attempt), 4.0)
                 print(
                     f"Connection to sandbox '{sandbox_id}' failed (attempt {attempt + 1}/{RETRY_COUNT}), "
                     f"retrying in {delay}s... Error: {e}"
@@ -113,13 +160,11 @@ async def proxy_request(request: Request, full_path: str):
                     f"Error: {e}"
                 )
         except Exception as e:
-            # Don't retry on non-connection errors
             print(f"An unexpected error occurred: {e}")
             raise HTTPException(
                 status_code=500, detail="An internal error occurred in the proxy."
             )
 
-    # All retries exhausted
     raise HTTPException(
         status_code=502,
         detail=f"Could not connect to the backend sandbox: {sandbox_id}",

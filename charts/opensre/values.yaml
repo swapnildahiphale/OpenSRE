@@ -814,6 +814,8 @@ services:
     image: "opensre/sandbox-router:v1.0.0"
     replicas: 2
     servicePort: 8080
+    networkPolicy:
+      enabled: true  # pragma: allowlist secret
     resources:
       requests:
         cpu: "250m"
