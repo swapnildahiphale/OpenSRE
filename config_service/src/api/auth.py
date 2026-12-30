@@ -260,7 +260,11 @@ class TeamPrincipal:
     token: Optional[str] = None
 
 
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 def require_team_auth(
+    request: Request,
     authorization: str = Header(default=""),
 ) -> TeamPrincipal:
     """
@@ -311,6 +315,11 @@ def require_team_auth(
     if dots == 2:
         auth_kind, principal, _ = authenticate_team_request(authorization)
         if principal:
+            # The agent's session token. Its shell can read it, so it must not write.
+            if auth_kind == "impersonation" and request.method not in _READ_METHODS:
+                raise HTTPException(
+                    status_code=403, detail="Token is read-only (team:read)"
+                )
             return TeamPrincipal(
                 auth_kind=auth_kind,
                 org_id=principal.org_id or "",
@@ -325,10 +334,11 @@ def require_team_auth(
 
 
 def require_team_or_admin(  # pragma: allowlist secret
+    request: Request,
     authorization: str = Header(default=""),  # pragma: allowlist secret
 ) -> Union[TeamPrincipal, AdminPrincipal]:  # pragma: allowlist secret
     try:
-        team = require_team_auth(authorization)
+        team = require_team_auth(request, authorization)
     except HTTPException as exc:
         if exc.status_code != 401:
             raise
@@ -369,7 +379,7 @@ def require_proposal_scope(
             raise HTTPException(status_code=400, detail="X-Org-Id header is required")
         return WriteScope(x_org_id, x_team_node_id or None, service)
 
-    principal = require_team_or_admin(authorization)  # pragma: allowlist secret
+    principal = require_team_or_admin(request, authorization)  # pragma: allowlist secret
     if isinstance(principal, TeamPrincipal):
         return WriteScope(
             principal.org_id,

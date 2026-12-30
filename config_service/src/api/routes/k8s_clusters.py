@@ -61,14 +61,6 @@ def check_org_access(principal: AdminPrincipal, org_id: str) -> None:
         )
 
 
-def require_team_write(
-    team: TeamPrincipal = Depends(require_team_auth),
-) -> TeamPrincipal:
-    if team.auth_kind == "impersonation":
-        raise HTTPException(status_code=403, detail="Token is read-only (team:read)")
-    return team
-
-
 router = APIRouter(prefix="/api/v1/team/k8s-clusters", tags=["k8s-clusters"])
 
 
@@ -161,7 +153,7 @@ class K8sClusterStatusUpdate(BaseModel):
 async def create_k8s_cluster(
     body: CreateK8sClusterRequest,
     db: Session = Depends(get_db),
-    team: TeamPrincipal = Depends(require_team_write),
+    team: TeamPrincipal = Depends(require_team_auth),
 ):
     """
     Register a new K8s cluster and generate an API key.
@@ -308,7 +300,7 @@ async def get_cluster_detail(
 async def delete_cluster(
     cluster_id: str,
     db: Session = Depends(get_db),
-    team: TeamPrincipal = Depends(require_team_write),
+    team: TeamPrincipal = Depends(require_team_auth),
 ):
     """
     Revoke a K8s cluster's access.

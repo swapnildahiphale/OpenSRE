@@ -28,7 +28,7 @@ Decrypted integration credentials (`GET /api/v1/internal/credentials/{org_id}/{i
 
 Set `INTERNAL_CREDENTIALS_REQUIRE_SIGNED_TOKEN=1` to refuse the raw secret on the credentials route. sre-agent already sends signed tokens. The key is shared by all services, so a service that holds it can still sign for any org.
 
-`POST /api/v1/internal/team-tokens` exchanges a signed service token for a short-lived, read-only team token, which is what sre-agent uses to load a team's config.
+`POST /api/v1/internal/team-tokens` exchanges a signed service token for a short-lived, read-only team token, which is what sre-agent uses to load a team's config. Every team route refuses a write with it (403).
 
 ### Tenant identity
 
