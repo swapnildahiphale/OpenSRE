@@ -37,6 +37,8 @@ from src.db.models import (
     OrgNode,
     PendingKnowledgeTeaching,
     PendingRemediation,
+    SlackApp,
+    SlackInstallation,
     TeamToken,
 )
 from src.db.session import get_db
@@ -542,6 +544,83 @@ def test_undecryptable_credential_is_flagged_not_fatal(ctx, rotated_key):
     assert ctx.get(f"{rotated_key}/pd", headers=operator).json()["status"] == "error"
     health = ctx.get("/api/v1/admin/orgs/acme/health", headers=operator)  # pragma: allowlist secret
     assert health.status_code == 200
+    assert {i["name"]: i["status"] for i in health.json()["integrations"]} == {
+        "dd": "connected",
+        "pd": "error",
+    }
+
+
+SLACK_APP = {"client_id": "id", "client_secret": "cs", "signing_secret": "ss"}
+GITHUB_INSTALLATION = {
+    "installation_id": 7,
+    "app_id": 1,
+    "account_id": 7,
+    "account_login": "acme-gh7",
+    "account_type": "Organization",
+}
+
+
+@pytest.fixture()
+def app_credentials(ctx):
+    """Slack and GitHub credentials saved with the first key (use before rotated_key)."""
+    with ctx.make_session() as s:
+        s.add(SlackApp(slug="main", display_name="Main", is_active=True, **SLACK_APP))  # pragma: allowlist secret
+        s.add(SlackInstallation(id="s1", team_id="T1", bot_token="old", user_token="old"))
+        s.add(GitHubInstallation(id="gh7", webhook_secret="old", **GITHUB_INSTALLATION))
+        s.commit()
+
+
+def test_slack_app_secrets_can_be_entered_again(ctx, app_credentials, rotated_key):
+    app, service = "/api/v1/internal/slack/apps/main", internal(SECRET)
+    assert ctx.get(app, headers=service).status_code == 503
+
+    r = ctx.patch(app, headers=service, json={"client_secret": "new"})
+    assert r.status_code == 200, r.text
+    assert r.json()["client_secret"] == "new"
+    assert r.json()["unreadable"] == ["client_id", "signing_secret"]
+    # Still refused: a caller must not mistake an unreadable secret for an unset one.
+    assert ctx.get(app, headers=service).status_code == 503
+
+    r = ctx.patch(app, headers=service, json=SLACK_APP)
+    assert (r.status_code, r.json()["unreadable"]) == (200, [])
+    assert ctx.get(app, headers=service).json()["signing_secret"] == "ss"
+
+
+def test_one_unreadable_slack_app_does_not_hide_the_others(ctx, app_credentials, rotated_key):
+    apps, service = "/api/v1/internal/slack/apps", internal(SECRET)
+    with ctx.make_session() as s:
+        s.add(SlackApp(slug="other", display_name="Other", is_active=True, **SLACK_APP))  # pragma: allowlist secret
+        s.commit()
+    again = {"slug": "main", "display_name": "Main", **SLACK_APP}
+    assert ctx.post(apps, headers=service, json=again).status_code == 409
+    rows = {a["slug"]: a for a in ctx.get(apps, headers=service).json()}
+    assert rows["other"]["client_secret"] == "cs" and rows["other"]["unreadable"] == []
+    assert rows["main"]["client_secret"] is None
+    assert rows["main"]["unreadable"] == sorted(SLACK_APP)
+    assert ctx.delete(f"{apps}/main", headers=service).status_code == 200
+
+
+def test_slack_installation_can_be_saved_again(ctx, app_credentials, rotated_key):
+    path, service = "/api/v1/internal/slack/installations", internal(SECRET)
+    find = f"{path}/find?team_id=T1"
+    assert ctx.get(find, headers=service).status_code == 503
+    r = ctx.post(path, headers=service, json={"team_id": "T1", "bot_token": "new"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["id"], r.json()["bot_token"]) == ("s1", "new")
+    assert ctx.get(find, headers=service).json()["bot_token"] == "new"
+
+
+def test_github_installation_survives_a_key_change(ctx, app_credentials, rotated_key):
+    path, service = "/api/v1/internal/github/installations", internal(SECRET)
+    assert ctx.get(f"{path}/7", headers=service).status_code == 200
+    link = {"org_id": "acme", "team_node_id": "t1"}
+    assert ctx.patch(f"{path}/7/link", headers=service, json=link).status_code == 200
+    for extra in ({}, {"webhook_secret": "new"}):
+        r = ctx.post(path, headers=service, json={**GITHUB_INSTALLATION, **extra})
+        assert r.status_code == 200, r.text
+        assert r.json()["id"] == "gh7"
+    with ctx.make_session() as s:
+        assert s.get(GitHubInstallation, "gh7").webhook_secret == "new"
 
 
 def test_missing_encryption_key_is_503(ctx, monkeypatch):

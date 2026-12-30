@@ -20,6 +20,7 @@ from src.api.internal_auth import (
     require_internal_service,
     require_org_bound_service,
 )
+from src.crypto import DecryptionError
 from src.db import repository
 from src.db.config_models import NodeConfiguration
 from src.db.config_repository import get_or_create_node_configuration
@@ -2192,6 +2193,8 @@ class SlackAppResponse(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    # Secrets saved with another ENCRYPTION_KEY; null here, and to be entered again.
+    unreadable: List[str]
 
 
 @router.post("/slack/apps", response_model=SlackAppResponse)
@@ -2231,7 +2234,7 @@ def list_slack_apps(
 ):
     """List all active Slack apps."""
     apps = session.query(SlackApp).filter(SlackApp.is_active.is_(True)).all()
-    return [_slack_app_to_response(a) for a in apps]
+    return [_slack_app_to_response(a, strict=False) for a in apps]
 
 
 @router.get("/slack/apps/{slug}", response_model=SlackAppResponse)
@@ -2265,7 +2268,7 @@ def update_slack_app(
 
     session.commit()
     logger.info("slack_app_updated", slug=slug)
-    return _slack_app_to_response(app)
+    return _slack_app_to_response(app, strict=False)
 
 
 @router.delete("/slack/apps/{slug}")
@@ -2285,20 +2288,30 @@ def delete_slack_app(
     return {"deleted": True, "slug": slug}
 
 
-def _slack_app_to_response(app: SlackApp) -> SlackAppResponse:
+def _slack_app_to_response(
+    app: SlackApp, *, strict: bool = True  # pragma: allowlist secret
+) -> SlackAppResponse:
     """Convert a SlackApp model to response."""
+    secrets: Dict[str, Optional[str]] = {}
+    unreadable = []
+    for name in ("client_id", "client_secret", "signing_secret"):
+        try:
+            secrets[name] = getattr(app, name)
+        except DecryptionError:
+            if strict:
+                raise
+            unreadable.append(name)
     return SlackAppResponse(
         slug=app.slug,
         display_name=app.display_name,
         app_id=app.app_id,
-        client_id=app.client_id,
-        client_secret=app.client_secret,
-        signing_secret=app.signing_secret,
         bot_scopes=app.bot_scopes,
         oauth_redirect_url=app.oauth_redirect_url,
         is_active=app.is_active,
         created_at=app.created_at,
         updated_at=app.updated_at,
+        unreadable=unreadable,
+        **secrets,
     )
 
 

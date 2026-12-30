@@ -14,7 +14,7 @@ Hierarchical configuration management for OpenSRE agents and teams.
 
 Internal routes require a shared secret configured as **`INTERNAL_SERVICE_SECRET`** on the config-service process. Callers send it in the **`X-Internal-Service`** header (the secret value, not a service name). Verification is constant-time and fail-closed: if the secret is unset, routes return **503** and startup logs an error.
 
-Decrypted integration credentials (`GET /api/v1/internal/credentials/{org_id}/{integration_id}`) also require **`X-Org-Id`** to match `{org_id}` in the path and a configured **`ENCRYPTION_KEY`** (Fernet). When `ENCRYPTION_KEY` is unset, or is not the key the data was written with, credential reads return **503** with a clear message.
+Decrypted integration credentials (`GET /api/v1/internal/credentials/{org_id}/{integration_id}`) also require **`X-Org-Id`** to match `{org_id}` in the path and a configured **`ENCRYPTION_KEY`** (Fernet). When `ENCRYPTION_KEY` is unset, or is not the key the data was written with, credential reads return **503** with a clear message. A credential saved with an old key can be saved again: see [After an `ENCRYPTION_KEY` change](../docs/SELF_HOSTED_SIMPLE_INSTALL.md#after-an-encryption_key-change).
 
 ### Signed service tokens
 

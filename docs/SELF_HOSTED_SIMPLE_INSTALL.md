@@ -189,7 +189,7 @@ Before upgrading, check the two Secrets. Changing one key with `kubectl patch` k
 |-----|--------|-------|
 | `INTERNAL_SERVICE_SECRET` | `opensre-config-service-env` | `openssl rand -hex 32`. The chart gives this value to the agent and the other callers |
 | `INVESTIGATE_AUTH_TOKEN` | `opensre-sre-agent-env` | `openssl rand -hex 32`. The bots read it from here |
-| `ENCRYPTION_KEY` | `opensre-config-service-env` | Fernet key. **Keep the current one if you have it**: credentials saved with another key can no longer be read (HTTP 503; the integration list shows them with status `error`) until you save them again |
+| `ENCRYPTION_KEY` | `opensre-config-service-env` | Fernet key. **Keep the current one if you have it**: credentials saved with another key can no longer be read until you save them again; see [After an `ENCRYPTION_KEY` change](#after-an-encryption_key-change) |
 | `ADMIN_TOKEN`, `TOKEN_PEPPER`, `IMPERSONATION_JWT_SECRET` | `opensre-config-service-env` | Replace them if they are still `change-me`, as an earlier version of this page showed. A new `TOKEN_PEPPER` invalidates every team and org token, so issue new ones | <!-- pragma: allowlist secret -->
 
 1. Update the Secrets.
@@ -202,8 +202,22 @@ What a missing value looks like:
 |---------|--------|
 | `INTERNAL_SERVICE_SECRET` or `INVESTIGATE_AUTH_TOKEN` key missing from its Secret | Pods that reference it stay in `CreateContainerConfigError`. config-service itself starts, and its internal routes return **503** |
 | Value is a placeholder | The pod starts, logs which secret to replace, and the affected routes return **503** |
-| `ENCRYPTION_KEY` missing or wrong | config-service starts, and reads of stored credentials return **503** |
+| `ENCRYPTION_KEY` missing | config-service starts. Reading or saving an encrypted credential returns **503** |
+| `ENCRYPTION_KEY` changed | Credentials saved with the old key cannot be read; see below |
 | External Secrets on, but no contract provides a secret | `helm template` / `helm upgrade` fails with the name of the secret |
+
+### After an `ENCRYPTION_KEY` change
+
+There is no re-encryption tool. Restore the old key, or enter each credential again:
+
+| Credential | Until then | Enter it again with |
+|------------|------------|---------------------|
+| Integration | Reading it returns **503**. The integration list and the org health page show `error` | `PUT /api/v1/admin/orgs/{org_id}/integrations/{id}` with the full `config` | <!-- pragma: allowlist secret -->
+| Slack app (`client_id`, `client_secret`, `signing_secret`) | Reading the app returns **503**. The app list names the lost values in `unreadable` | `PATCH /api/v1/internal/slack/apps/{slug}` with all three |
+| Slack workspace (bot and user token) | Finding the installation returns **503**. So does the config of a team in a `slack-<workspace>` org that has no bot token of its own | Reinstall the Slack app in the workspace, or `POST /api/v1/internal/slack/installations` |
+| GitHub installation (webhook secret) | Everything else about the installation still works; no route returns the secret | `POST /api/v1/internal/github/installations` with `webhook_secret` |
+
+Integration values in a team's config (the config editor) are not encrypted with this key and are not affected.
 
 Callers read one org's credentials with a signed, short-lived token (see `config_service/README.md`). Set `services.configService.requireSignedCredentialReads: true` to refuse the raw shared secret there. The agent supports this; leave it off while a caller that sends the raw secret still reads credentials. <!-- pragma: allowlist secret -->
 

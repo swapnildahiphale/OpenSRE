@@ -22,6 +22,10 @@ The following database columns are transparently encrypted/decrypted:
 4. **`slack_installations.incoming_webhook_url`** (EncryptedText)
    - Webhook URLs contain sensitive tokens in query parameters
 
+5. **`slack_apps.client_id`, `client_secret`, `signing_secret`** (EncryptedText)
+
+6. **`github_installations.webhook_secret`** (EncryptedText)
+
 ## Encryption Method
 
 - **Algorithm**: Fernet (AES-128-CBC with HMAC authentication)
@@ -103,7 +107,7 @@ Process:
 3. Update AWS Secrets Manager with new key
 4. Deploy updated application
 
-**Not yet implemented** - Coming soon if needed.
+**Not yet implemented.** Without it, every credential must be entered again after a key change: see [After an `ENCRYPTION_KEY` change](../docs/SELF_HOSTED_SIMPLE_INSTALL.md#after-an-encryption_key-change).
 
 ## Testing Encryption
 
