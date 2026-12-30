@@ -114,6 +114,36 @@ def test_gateway_token_opens_nothing_else_on_the_router(load_router):
     assert router.sent == []
 
 
+@pytest.mark.parametrize("number", ["Infinity", "-Infinity", "NaN", "1e999"])
+@pytest.mark.parametrize("field", ["timeout", "params"])
+def test_non_finite_numbers_are_rejected_not_a_server_error(load_router, field, number):
+    router = load_router()
+    token = gateway_token(SECRET, NS, "investigation-a", "org-a")
+    value = number if field == "timeout" else f'{{"tail": {number}}}'
+    body = json.dumps({**COMMAND, field: "VALUE"}).replace('"VALUE"', value)
+    headers = {**bearer(token), "Content-Type": "application/json"}
+    response = router.http.post("/gateway/internal/execute", headers=headers, content=body)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+    assert router.sent == []
+
+
+def test_gateway_requests_are_logged_without_the_token(load_router, capsys):
+    router = load_router()
+    token = gateway_token(SECRET, NS, "investigation-a", "org-a")
+    path = "/gateway/internal/execute"
+    router.http.post(path, headers=bearer(token), json=COMMAND)
+    router.http.post(path, headers=bearer(token), json={**COMMAND, "org_id": "org-b"})
+    router.http.post(path, headers=bearer(token), json={**COMMAND, "cluster_id": "c\nforged"})
+    router.http.get("/gateway/internal/clusters?org_id=org-a", headers=bearer(token))
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 4
+    assert all("sandbox='investigation-a' org='org-a'" in line for line in lines)
+    assert "cluster_id='c1'" in lines[0]
+    assert "requested_org='org-b'" in lines[1]
+    assert not any(part in line for line in lines for part in (*token.split("."), INTERNAL))
+
+
 def test_unconfigured_gateway_is_a_clear_error(load_router):
     router = load_router(url="", internal="")
     auth = bearer(gateway_token(SECRET, NS, "investigation-a", "org-a"))

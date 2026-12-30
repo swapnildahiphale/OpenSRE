@@ -13,14 +13,16 @@
 # limitations under the License.
 
 import asyncio
+import json
 import os
 import re
 from typing import Annotated
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field, field_validator
 from sandbox_tokens import load_token_secret, sandbox_token, verify_gateway_token
 from service_auth import assert_startup_auth_config, bearer_token, verify_service_auth
 
@@ -149,20 +151,44 @@ class GatewayCommand(BaseModel):
     params: dict = {}
     timeout: Annotated[float, Field(gt=0, le=300)] = 30.0
 
+    @field_validator("params")
+    @classmethod
+    def _params_are_valid_json(cls, params: dict) -> dict:
+        json.dumps(params, allow_nan=False)
+        return params
 
-def _gateway_org(request: Request) -> str:
-    """Return the org a sandbox's gateway token was issued for."""
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Answer 422 without echoing the input: NaN and Infinity cannot be encoded."""
+    errors = [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
+def _gateway_claims(request: Request) -> dict:
+    """Return the claims of a sandbox's gateway token: its sandbox and org."""
     claims = verify_gateway_token(_TOKEN_SECRET, SANDBOX_NAMESPACE, bearer_token(request))
     if claims is None:
         raise HTTPException(status_code=403, detail="Invalid or expired sandbox gateway token")
-    return claims["org"]
+    return claims
 
 
 async def _call_gateway(
-    method: str, path: str, org: str, requested_org: str, timeout: float, **kwargs
+    method: str,
+    path: str,
+    claims: dict,
+    requested_org: str,
+    timeout: float,
+    cluster_id: str = "",
+    **kwargs,
 ) -> Response:
     """Forward to k8s-gateway with the internal secret, which sandboxes never see."""
-    if requested_org != org:
+    # !r keeps caller-supplied values on one line
+    print(
+        f"Gateway request {path}: sandbox={claims['sandbox']!r} org={claims['org']!r} "
+        f"requested_org={requested_org[:128]!r} cluster_id={cluster_id[:128]!r}"
+    )
+    if requested_org != claims["org"]:
         raise HTTPException(
             status_code=403, detail="Sandbox is not authorized for this organization"
         )
@@ -189,22 +215,25 @@ async def _call_gateway(
 
 
 @app.post("/gateway/internal/execute")
-async def gateway_execute(body: GatewayCommand, org: str = Depends(_gateway_org)):
+async def gateway_execute(body: GatewayCommand, claims: dict = Depends(_gateway_claims)):
     """Run a command on a remote cluster for the calling sandbox's org."""
     return await _call_gateway(
         "POST",
         "/internal/execute",
-        org,
+        claims,
         body.org_id,
         body.timeout + 5,
+        body.cluster_id,
         json=body.model_dump(),
     )
 
 
 @app.get("/gateway/internal/clusters")
-async def gateway_clusters(org_id: str = "", org: str = Depends(_gateway_org)):
+async def gateway_clusters(org_id: str = "", claims: dict = Depends(_gateway_claims)):
     """List the remote clusters of the calling sandbox's org."""
-    return await _call_gateway("GET", "/internal/clusters", org, org_id, 10, params={"org_id": org})
+    return await _call_gateway(
+        "GET", "/internal/clusters", claims, org_id, 10, params={"org_id": claims["org"]}
+    )
 
 
 @app.api_route(
