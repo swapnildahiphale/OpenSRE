@@ -16,7 +16,11 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from src.api.auth import AdminPrincipal, TeamPrincipal, require_team_or_admin  # pragma: allowlist secret
+from src.api.auth import (  # pragma: allowlist secret
+    AdminPrincipal,  # pragma: allowlist secret
+    TeamPrincipal,
+    require_team_or_admin,  # pragma: allowlist secret
+)
 from src.db.models import GitHubInstallation
 from src.db.session import get_db
 

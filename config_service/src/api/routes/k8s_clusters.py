@@ -18,13 +18,13 @@ from ...db.repository import (
     update_k8s_cluster_status,
 )
 from ...db.session import get_db
-from ..internal_auth import require_internal_service
 from ..auth import (
     AdminPrincipal,
     TeamPrincipal,
     authenticate_admin_request,
     require_team_auth,
 )
+from ..internal_auth import require_internal_service
 
 logger = structlog.get_logger(__name__)
 

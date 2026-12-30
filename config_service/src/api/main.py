@@ -4,8 +4,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import OperationalError
 
-from src.crypto.encryption import EncryptionError
-
 from src.api.routes.admin import router as admin_router
 from src.api.routes.audit import router as audit_router
 from src.api.routes.auth_me import router as auth_router
@@ -32,17 +30,18 @@ from src.api.routes.templates import router as templates_router
 from src.api.routes.tool_metadata import router as tool_metadata_router
 from src.api.routes.ui import router as ui_router
 from src.core.audit_log import app_logger, configure_logging, new_request_id
+from src.core.metrics import HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL
 from src.core.secret_policy import (
     describe_unusable_secret,
     is_placeholder_secret,
     usable_secret,
 )
 from src.core.security import ServiceMisconfiguredError
-from src.core.metrics import HTTP_REQUEST_DURATION_SECONDS, HTTP_REQUESTS_TOTAL
 from src.core.yaml_config import YAMLConfigManager, is_local_mode
 from src.core.yaml_seeder import seed_from_yaml
 from src.core.yaml_validator import validate_yaml_config
 from src.core.yaml_watcher import start_yaml_watcher_background
+from src.crypto.encryption import EncryptionError
 from src.db.session import get_session_maker
 
 

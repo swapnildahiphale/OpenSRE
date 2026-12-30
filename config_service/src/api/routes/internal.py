@@ -10,10 +10,16 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.api.internal_auth import (
+    InternalCaller,
+    require_internal_org_scope,
+    require_internal_service,
+    require_org_bound_service,
+)
 from src.db import repository
 from src.db.config_models import NodeConfiguration
 from src.db.config_repository import get_or_create_node_configuration
@@ -23,12 +29,6 @@ from src.db.models import (
     OrgNode,
     SlackApp,
     SlackInstallation,
-)
-from src.api.internal_auth import (
-    InternalCaller,
-    require_internal_org_scope,
-    require_internal_service,
-    require_org_bound_service,
 )
 from src.db.session import get_db
 

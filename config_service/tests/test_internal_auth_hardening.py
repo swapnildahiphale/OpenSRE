@@ -8,11 +8,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-
 from src.api.auth import AdminPrincipal, require_admin  # pragma: allowlist secret
 from src.api.internal_auth import verify_internal_service_header
 from src.api.routes.internal import router as internal_router
-from src.db.models import AgentRun, Integration, OrgNode, NodeType
+from src.db.models import AgentRun, Integration, NodeType, OrgNode
 from src.db.session import get_db
 
 TEST_SECRET = "test-internal-shared-secret"  # pragma: allowlist secret
