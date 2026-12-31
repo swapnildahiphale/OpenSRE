@@ -240,6 +240,7 @@ Notable vars:
 - `SSO_CLIENT_SECRET`: Entra/OIDC client secret for web-console SSO (env only — not stored in DB)
 - `CONFIG_CACHE_BACKEND`: `memory` (default), `redis`, or `none`
 - `REDIS_URL`: required if `CONFIG_CACHE_BACKEND=redis`
+- `OUTBOUND_PRIVATE_ALLOWLIST`: internal hosts that SSO and integration tests may reach (see [SECURITY.md](../SECURITY.md#outbound-requests))
 - `SSO_DEFAULT_TEAM_NODE_ID`: team node SSO sessions attach to (default `default`)
 
 Web console Entra login is **Admin → SSO** (`sso_configs`), not `OIDC_ENABLED`. See `docs/SSO_SETUP.md`.

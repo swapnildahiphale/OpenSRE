@@ -2,6 +2,10 @@
 # Simple-mode already pins Docker Hub swapnildahiphale/opensre-*:v1.2.8.
 # Set services.*.image here only when using a private registry.
 
+# Internal IdP, A2A agents or file hosts the services may reach (see SECURITY.md):
+# global:
+#   outboundPrivateAllowlist: [idp.corp.example, 10.20.0.0/16]
+
 ingress:
   # Example Apisix ingress — set className to match your controller (e.g. ingress-apisix, not bare "apisix")
   className: ingress-apisix
