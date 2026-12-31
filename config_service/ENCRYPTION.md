@@ -22,6 +22,10 @@ The following database columns are transparently encrypted/decrypted:
 4. **`slack_installations.incoming_webhook_url`** (EncryptedText)
    - Webhook URLs contain sensitive tokens in query parameters
 
+5. **`slack_apps.client_id`, `client_secret`, `signing_secret`** (EncryptedText)
+
+6. **`github_installations.webhook_secret`** (EncryptedText)
+
 ## Encryption Method
 
 - **Algorithm**: Fernet (AES-128-CBC with HMAC authentication)
@@ -33,7 +37,7 @@ The following database columns are transparently encrypted/decrypted:
 
 ### Development
 
-Generate a key and add to `.env`:
+`make dev` generates `ENCRYPTION_KEY` in the root `.env` when it is missing. To set one yourself:
 
 ```bash
 python scripts/generate-encryption-key.py
@@ -103,7 +107,7 @@ Process:
 3. Update AWS Secrets Manager with new key
 4. Deploy updated application
 
-**Not yet implemented** - Coming soon if needed.
+**Not yet implemented.** Without it, every credential must be entered again after a key change: see [After an `ENCRYPTION_KEY` change](../docs/SELF_HOSTED_SIMPLE_INSTALL.md#after-an-encryption_key-change).
 
 ## Testing Encryption
 
@@ -151,7 +155,9 @@ Set the environment variable:
 export ENCRYPTION_KEY=$(python scripts/generate-encryption-key.py | tail -1)
 ```
 
-### "Decryption failed: invalid token"
+### HTTP 503 or "Decryption failed: invalid token"
+
+Reads fail instead of returning ciphertext when a value cannot be decrypted:
 
 - Key has changed since data was encrypted
 - Data is corrupted

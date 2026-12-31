@@ -88,8 +88,8 @@ Populates the Neo4j knowledge graph with the otel-demo Kubernetes cluster topolo
 python3 scripts/populate_neo4j.py
 
 # Override connection via env vars
-NEO4J_URI=bolt://localhost:7688 NEO4J_USERNAME=neo4j NEO4J_PASSWORD=localdev \
-  python3 scripts/populate_neo4j.py
+set -a; . ./.env; set +a
+python3 scripts/populate_neo4j.py  # pragma: allowlist secret
 ```
 
 After loading, runs a quick verification query and prints a sample blast radius for `cartservice`. Used to seed the knowledge graph that OpenSRE's agents use for topology-aware investigations.

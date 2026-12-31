@@ -12,13 +12,18 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 import structlog
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...db.models import PendingRemediation
 from ...db.session import get_db
-from ..auth import AdminPrincipal, require_admin
+from ..auth import (
+    AdminPrincipal,  # pragma: allowlist secret
+    WriteScope,
+    require_admin,  # pragma: allowlist secret
+    require_proposal_scope,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -76,9 +81,7 @@ async def propose_remediation(
     body: ProposeRemediationRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    x_org_id: str = Header(default="org-default"),
-    x_team_node_id: str = Header(default=None),
-    x_proposed_by: str = Header(default="agent"),
+    scope: WriteScope = Depends(require_proposal_scope),
 ):
     """
     Propose a remediation action for approval.
@@ -87,8 +90,8 @@ async def propose_remediation(
     """
     remediation = PendingRemediation(
         id=f"rem-{uuid.uuid4().hex[:12]}",
-        org_id=x_org_id,
-        team_node_id=x_team_node_id,
+        org_id=scope.org_id,
+        team_node_id=scope.team_node_id,
         action_type=body.action_type,
         target=body.target,
         reason=body.reason,
@@ -98,7 +101,7 @@ async def propose_remediation(
         correlation_id=body.correlation_id,
         agent_name=body.agent_name,
         investigation_summary=body.investigation_summary,
-        proposed_by=x_proposed_by,
+        proposed_by=scope.subject,
         status="pending",
     )
 

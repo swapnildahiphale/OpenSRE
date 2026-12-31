@@ -5,19 +5,15 @@ const CONFIG_SERVICE_URL = process.env.CONFIG_SERVICE_URL || 'http://localhost:8
 
 export async function GET(request: NextRequest) {
   const cookieStore = await cookies();
-  const token = cookieStore.get('team_token')?.value;
-  const orgId = cookieStore.get('team_org_id')?.value;
-  const teamNodeId = cookieStore.get('team_node_id')?.value;
+  const token = cookieStore.get('opensre_session_token')?.value;
 
-  if (!token || !orgId || !teamNodeId) {
+  if (!token) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
     const res = await fetch(`${CONFIG_SERVICE_URL}/api/v1/config/me/required-fields`, {
       headers: {
-        'X-Org-Id': orgId,
-        'X-Team-Node-Id': teamNodeId,
         Authorization: `Bearer ${token}`,
       },
     });

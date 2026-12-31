@@ -2,22 +2,29 @@
 Service dependency data endpoints.
 
 Exposes stored dependency data discovered by the dependency-service CronJob.
-Used by correlation-service for topology-based alert correlation.
+Used by correlation-service for topology-based alert correlation (internal auth).
 """
 
-from typing import List, Optional
+from typing import List
 
 import structlog
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ...db.session import get_db
+from ..internal_auth import require_internal_service
 
 logger = structlog.get_logger(__name__)
 
-router = APIRouter(prefix="/api/v1/dependencies", tags=["dependencies"])
+# service_dependencies has no org column, and team ids repeat across orgs, so a
+# team token cannot be scoped safely here.
+router = APIRouter(
+    prefix="/api/v1/dependencies",
+    tags=["dependencies"],
+    dependencies=[Depends(require_internal_service)],
+)
 
 
 # =============================================================================
@@ -54,28 +61,6 @@ class ServiceNeighbors(BaseModel):
     team_id: str
     dependencies: List[ServiceDependency]  # Services this service calls
     dependents: List[ServiceDependency]  # Services that call this service
-
-
-# =============================================================================
-# Helper: Extract team_id from internal request header
-# =============================================================================
-
-
-def _get_team_id_from_header(
-    x_team_id: Optional[str] = Header(None, alias="X-Team-ID"),
-) -> str:
-    """
-    Extract team_id from X-Team-ID header.
-
-    This endpoint is meant for internal service-to-service calls
-    (e.g., correlation-service calling config-service).
-    """
-    if not x_team_id:
-        raise HTTPException(
-            status_code=400,
-            detail="X-Team-ID header required",
-        )
-    return x_team_id
 
 
 # =============================================================================

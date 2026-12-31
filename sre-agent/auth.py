@@ -16,20 +16,17 @@ Flow:
 Note: JWT validation is in credential-proxy/src/credential_resolver/jwt_auth.py
 """
 
-import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import jwt
+from runtime_secrets import describe_unusable_secret, get_secret
 
 # Shared secret between server and credential-resolver
 # In production, load from K8s Secret (same secret in both deployments)
-JWT_SECRET = os.getenv("JWT_SECRET", "")
+JWT_SECRET = get_secret("JWT_SECRET")
 if not JWT_SECRET:
-    raise RuntimeError(
-        "JWT_SECRET environment variable is required. "
-        "Set it in .env for local dev or via K8s Secret in production."
-    )
+    raise RuntimeError(describe_unusable_secret("JWT_SECRET"))
 
 # JWT settings (must match credential-resolver/jwt_auth.py)
 JWT_ALGORITHM = "HS256"

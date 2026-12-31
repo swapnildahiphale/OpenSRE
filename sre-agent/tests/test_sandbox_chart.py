@@ -111,7 +111,7 @@ def test_sandbox_mode_without_secrets_is_a_clear_error():
             f"externalSecrets.enabled={ON}",
             "externalSecrets.contract.jwtSecret.enabled=false",
         )
-    assert f"externalSecrets.contract.jwtSecret.enabled={ON}" in error.value.stderr
+    assert "externalSecrets.contract.jwtSecret is off" in error.value.stderr
 
 
 def test_agent_can_write_but_not_read_sandbox_secrets():

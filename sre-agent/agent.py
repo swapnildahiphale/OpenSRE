@@ -1027,10 +1027,18 @@ class InteractiveAgentSession:
         "TaskGet",
     ]
 
-    def __init__(self, thread_id: str, team_config=None, resume: str | None = None):
+    def __init__(
+        self,
+        thread_id: str,
+        team_config=None,
+        resume: str | None = None,
+        env: dict[str, str] | None = None,
+    ):
         self.thread_id = thread_id
         self.team_config = team_config
         self.resume = resume
+        # For this session's CLI and shell only, on top of the server's environment.
+        self.env = env or {}
         # Captured from init SystemMessage (and ResultMessage as backup).
         self.session_id: str | None = None
 
@@ -1279,6 +1287,7 @@ class InteractiveAgentSession:
 
         options_kwargs = dict(
             cwd=self._cwd,
+            env=self.env,
             allowed_tools=allowed_tools,
             permission_mode="acceptEdits",
             can_use_tool=self._can_use_tool_handler,

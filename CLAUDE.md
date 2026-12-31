@@ -38,10 +38,11 @@ cp .env.example .env
 make dev
 ```
 
-Or use Docker Compose directly:
+Or use Docker Compose directly. Compose refuses to start until the platform secrets are in
+`.env`; `make dev` generates them, or run the script on its own:
 
 ```bash
-docker compose up
+python3 scripts/dev-secrets.py docker compose up
 ```
 
 The web console will be available at `http://localhost:3002`.

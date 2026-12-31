@@ -38,77 +38,45 @@ logger = structlog.get_logger(__name__)
 
 
 def _resolve_team_identity(
-    authorization: str,
-    x_org_id: Optional[str],
-    x_team_node_id: Optional[str],
-    session: Session,
+    authorization: str, session: Session, *, write: bool = False
 ) -> Tuple[str, str]:
+    """Return (org_id, team_node_id) from a verified bearer token.
+
+    Identity headers such as X-Org-Id are never authentication.
     """
-    Resolve team identity from either Bearer token or headers.
-
-    Supports two auth methods:
-    1. Bearer token (v1 style): Parses token to get org_id and team_node_id
-    2. Headers (v2 style): Uses X-Org-Id and X-Team-Node-Id headers
-
-    Returns: (org_id, team_node_id)
-    """
-    # Method 1: Try Bearer token first (v1 compatibility)
-    if authorization and authorization.strip():
-        try:
-            auth_result = authenticate_team_request(authorization, session=session)
-            auth_kind, oidc_principal, raw = auth_result
-
-            if auth_kind == "team_token":
-                team_mode = (
-                    (os.getenv("TEAM_AUTH_MODE", "token") or "token").strip().lower()
-                )
-                pepper = get_token_pepper() if team_mode in ("token", "both") else None
-                svc = ConfigServiceRDS(pepper=pepper, cache=get_config_cache())
-                principal = svc.authenticate(session, raw)
-                return principal.org_id, principal.team_node_id
-            elif auth_kind == "impersonation" and oidc_principal:
-                if oidc_principal.org_id and oidc_principal.team_node_id:
-                    return oidc_principal.org_id, oidc_principal.team_node_id
-            elif auth_kind == "oidc" and oidc_principal:
-                if oidc_principal.org_id and oidc_principal.team_node_id:
-                    return oidc_principal.org_id, oidc_principal.team_node_id
-        except Exception as e:
-            logger.debug("bearer_token_auth_failed", error=str(e))
-
-    # Method 2: Use headers (v2 style)
-    if x_org_id and x_team_node_id:
-        return x_org_id, x_team_node_id
-
-    raise HTTPException(
-        status_code=401,
-        detail="Authentication required: provide either Bearer token or X-Org-Id/X-Team-Node-Id headers",
+    auth_kind, principal, raw = authenticate_team_request(
+        authorization, session=session
     )
+    if auth_kind == "team_token":
+        svc = ConfigServiceRDS(pepper=get_token_pepper(), cache=get_config_cache())
+        try:
+            team = svc.authenticate(session, raw)
+        except ValueError as e:
+            logger.info("team_token_rejected", reason=str(e))  # pragma: allowlist secret
+            raise HTTPException(status_code=401, detail="Invalid token") from e
+        return team.org_id, team.team_node_id
+    if write and auth_kind == "impersonation":
+        raise HTTPException(status_code=403, detail="Token is read-only (team:read)")
+    if principal and principal.org_id and principal.team_node_id:
+        return principal.org_id, principal.team_node_id
+    raise HTTPException(status_code=403, detail="Token has no org/team scope")
 
 
 def _resolve_identity_with_admin_fallback(
-    authorization: str,
-    x_org_id: Optional[str],
-    x_team_node_id: Optional[str],
-    session: Session,
+    authorization: str, session: Session, *, write: bool = False
 ) -> Tuple[str, str]:
     """
-    Resolve identity from team token, admin token, or headers.
+    Resolve identity from a team or org-level bearer token.
 
-    Supports three auth methods:
-    1. Team Bearer token: Parses token to get org_id and team_node_id
-    2. Admin Bearer token: Uses org_id as team_node_id (org root node)
-    3. Headers: Uses X-Org-Id and X-Team-Node-Id headers
-
-    When admin token is provided without team_node_id, uses org_id as team_node_id
-    (which points to the org root node in the hierarchy where node_id == org_id).
+    An org-level token resolves to the org root node (node_id == org_id).
 
     Returns: (org_id, team_node_id)
     """
-    # Try team auth first (includes impersonation JWTs)
     try:
-        return _resolve_team_identity(authorization, x_org_id, x_team_node_id, session)
-    except HTTPException:
-        pass
+        return _resolve_team_identity(authorization, session, write=write)
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
 
     # Try admin auth as fallback
     if authorization and authorization.startswith("Bearer "):
@@ -127,12 +95,12 @@ def _resolve_identity_with_admin_fallback(
                 "admin_token_using_org_root_node", org_id=admin_principal.org_id
             )
             return admin_principal.org_id, admin_principal.org_id
-        except Exception as e:
+        except ValueError as e:
             logger.debug("admin_token_auth_failed", error=str(e))
 
     raise HTTPException(
         status_code=401,
-        detail="Authentication required: provide either Bearer token or X-Org-Id/X-Team-Node-Id headers",
+        detail="Authentication required: provide a team or org admin Bearer token",  # pragma: allowlist secret
     )
 
 
@@ -706,21 +674,17 @@ def _inject_github_app_credentials(
 async def get_my_config(
     db: Session = Depends(get_db),
     authorization: str = Header(default=""),
-    x_org_id: Optional[str] = Header(default=None),
-    x_team_node_id: Optional[str] = Header(default=None),
 ):
     """
     Get effective configuration for the current team.
 
     This is the merged configuration that will be used for agent runs.
 
-    Auth: Supports both Bearer token (v1 style) and X-Org-Id/X-Team-Node-Id headers (v2 style).
+    Auth: Bearer token (team token, OIDC or impersonation JWT).
 
     Note: /me/effective is an alias for backwards compatibility.
     """
-    org_id, team_node_id = _resolve_team_identity(
-        authorization, x_org_id, x_team_node_id, db
-    )
+    org_id, team_node_id = _resolve_team_identity(authorization, db)
 
     effective = repo.get_effective_config(db, org_id, team_node_id)
     hierarchy = repo.get_node_hierarchy(db, org_id, team_node_id)
@@ -743,19 +707,15 @@ async def get_my_config(
 async def get_my_required_fields(
     db: Session = Depends(get_db),
     authorization: str = Header(default=""),
-    x_org_id: Optional[str] = Header(default=None),
-    x_team_node_id: Optional[str] = Header(default=None),
 ):
     """
     Get list of required fields that need to be configured.
 
     Teams should use this to know what configuration they need to provide.
 
-    Auth: Supports both Bearer token (v1 style) and X-Org-Id/X-Team-Node-Id headers (v2 style).
+    Auth: Bearer token (team token, OIDC or impersonation JWT).
     """
-    org_id, team_node_id = _resolve_team_identity(
-        authorization, x_org_id, x_team_node_id, db
-    )
+    org_id, team_node_id = _resolve_team_identity(authorization, db)
 
     result = repo.validate_node_config(db, org_id, team_node_id)
     db.commit()
@@ -776,19 +736,15 @@ async def get_my_required_fields(
 async def get_my_raw_config(
     db: Session = Depends(get_db),
     authorization: str = Header(default=""),
-    x_org_id: Optional[str] = Header(default=None),
-    x_team_node_id: Optional[str] = Header(default=None),
 ):
     """
     Get raw configuration hierarchy for the current team.
 
     Returns lineage and per-node configs for debugging/understanding inheritance.
 
-    Auth: Supports both Bearer token (v1 style) and X-Org-Id/X-Team-Node-Id headers (v2 style).
+    Auth: Bearer token (team token, OIDC or impersonation JWT).
     """
-    org_id, team_node_id = _resolve_team_identity(
-        authorization, x_org_id, x_team_node_id, db
-    )
+    org_id, team_node_id = _resolve_team_identity(authorization, db)
 
     hierarchy = repo.get_node_hierarchy(db, org_id, team_node_id)
     configs = {}
@@ -808,8 +764,6 @@ async def get_my_raw_config(
 async def get_my_effective_trees(
     db: Session = Depends(get_db),
     authorization: str = Header(default=""),
-    x_org_id: Optional[str] = Header(default=None),
-    x_team_node_id: Optional[str] = Header(default=None),
 ):
     """
     Get all knowledge trees effective for the current team.
@@ -817,13 +771,11 @@ async def get_my_effective_trees(
     Walks the org hierarchy and collects knowledge_tree configs from each level.
     Trees are listed from most specific (team) to most general (org).
 
-    Auth: Supports both Bearer token (v1 style) and X-Org-Id/X-Team-Node-Id headers (v2 style).
+    Auth: Bearer token (team token, OIDC or impersonation JWT).
     """
     from ...db.models import OrgNode
 
-    org_id, team_node_id = _resolve_team_identity(
-        authorization, x_org_id, x_team_node_id, db
-    )
+    org_id, team_node_id = _resolve_team_identity(authorization, db)
 
     # Get hierarchy (from org root to team)
     hierarchy_ids = repo.get_node_hierarchy(db, org_id, team_node_id)
@@ -871,8 +823,6 @@ async def get_my_effective_trees(
 async def get_my_org_settings(
     db: Session = Depends(get_db),
     authorization: str = Header(default=""),
-    x_org_id: Optional[str] = Header(default=None),
-    x_team_node_id: Optional[str] = Header(default=None),
 ):
     """
     Get organization settings for the current team's organization.
@@ -880,9 +830,7 @@ async def get_my_org_settings(
     Returns settings like telemetry opt-in/out.
     Supports both team and admin tokens (admin uses org root node).
     """
-    org_id, team_node_id = _resolve_identity_with_admin_fallback(
-        authorization, x_org_id, x_team_node_id, db
-    )
+    org_id, team_node_id = _resolve_identity_with_admin_fallback(authorization, db)  # pragma: allowlist secret
 
     settings = db.query(OrgSettings).filter(OrgSettings.org_id == org_id).first()
 
@@ -908,8 +856,6 @@ async def update_my_org_settings(
     body: dict,
     db: Session = Depends(get_db),
     authorization: str = Header(default=""),
-    x_org_id: Optional[str] = Header(default=None),
-    x_team_node_id: Optional[str] = Header(default=None),
 ):
     """
     Update organization settings for the current team's organization.
@@ -918,7 +864,7 @@ async def update_my_org_settings(
     Only org admins should be able to call this (TODO: add permission check).
     """
     org_id, team_node_id = _resolve_identity_with_admin_fallback(
-        authorization, x_org_id, x_team_node_id, db
+        authorization, db, write=True  # pragma: allowlist secret
     )
 
     settings = db.query(OrgSettings).filter(OrgSettings.org_id == org_id).first()
@@ -1060,19 +1006,15 @@ async def update_my_config(
     body: ConfigPatchRequest,
     db: Session = Depends(get_db),
     authorization: str = Header(default=""),
-    x_org_id: Optional[str] = Header(default=None),
-    x_team_node_id: Optional[str] = Header(default=None),
 ):
     """
     Update configuration for the current team.
 
     Teams can only modify non-locked fields.
 
-    Auth: Supports both Bearer token (v1 style) and X-Org-Id/X-Team-Node-Id headers (v2 style).
+    Auth: Bearer token (team token, OIDC or impersonation JWT).
     """
-    org_id, team_node_id = _resolve_team_identity(
-        authorization, x_org_id, x_team_node_id, db
-    )
+    org_id, team_node_id = _resolve_team_identity(authorization, db, write=True)  # pragma: allowlist secret
 
     config = repo.get_node_configuration(db, org_id, team_node_id)
 

@@ -63,7 +63,7 @@ class _StubSession:
 
 def test_background_task_finally_removes_thread_from_active_map(monkeypatch):
     pytest.importorskip("claude_agent_sdk")
-    async def fake_start(thread_id, team_config, resume):
+    async def fake_start(thread_id, team_config, resume, env=None):
         return _StubSession()
 
     monkeypatch.setattr(server_simple, "_start_interactive_session", fake_start)

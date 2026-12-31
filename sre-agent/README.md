@@ -240,11 +240,13 @@ Key files:
 
 ## Service-to-service authentication
 
-- **`INTERNAL_SERVICE_SECRET`** — required for config-service `/api/v1/internal/*` calls from `server_simple.py` (sent as `X-Internal-Service`). Unset secrets log an error at startup and calls raise at runtime.
+- **`INTERNAL_SERVICE_SECRET`** — required for config-service `/api/v1/internal/*` calls from `server_simple.py`. For one org's credentials the agent signs a short-lived token for that org with it (`internal_http.py`). Unset secrets log an error at startup and calls raise at runtime.
 - **`INVESTIGATE_AUTH_TOKEN`** — required for `/investigate` and related routes on `server.py` / `server_simple.py`. Callers (teams-bot, orchestrator, slack-bot) must send `Authorization: Bearer <token>`. Unset token → **503** on those routes.
 - **`SANDBOX_TOKEN_SECRET`** — required by `server.py` (sandbox mode) and sandbox-router; not used by `server_simple.py`.
 
-Generate with `openssl rand -hex 32`. See repo root `.env.example` and Helm `charts/opensre/README.md`.
+The server removes both values, and the other platform secrets, from its own environment at startup (`runtime_secrets.py`), so commands the agent runs cannot read them, and it redacts their values from every event it streams. Code in this process reads them with `runtime_secrets.get_secret(name)`, not `os.environ`.
+
+Generate with `openssl rand -hex 32`. Published defaults and `change-me` style values count as unset. See repo root `.env.example` and Helm `charts/opensre/README.md`. <!-- pragma: allowlist secret -->
 
 ## Agent Run Recording
 

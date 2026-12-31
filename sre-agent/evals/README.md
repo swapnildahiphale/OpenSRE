@@ -115,7 +115,7 @@ the otel-demo fault injection helpers if you need to set that up.
 | `EVAL_AGENT_URL` | `http://localhost:8001` | Agent under test |
 | `EVAL_CONFIG_SERVICE_URL` | `http://localhost:8081` | Used to mint a team token |
 | `EVAL_TEAM_TOKEN` | _(minted)_ | Skip minting and use this token |
-| `EVAL_ADMIN_TOKEN` | `local-admin-token` | Admin token used for minting |
+| `EVAL_ADMIN_TOKEN` | `ADMIN_TOKEN` | Admin token used for minting (`ADMIN_TOKEN` is in `.env`) | <!-- pragma: allowlist secret -->
 | `EVAL_JUDGE_MODEL` | `claude-haiku-4-5-20251001` | Judge model |
 | `EVAL_SCENARIO_TIMEOUT` | `900` | Hard per-scenario ceiling, seconds |
 

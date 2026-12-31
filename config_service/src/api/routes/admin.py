@@ -9,13 +9,14 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from src.api.auth import AdminPrincipal, authenticate_admin_request
 from src.core.audit_log import audit_logger
 from src.core.config_cache import get_config_cache
 from src.core.metrics import ADMIN_ACTIONS_TOTAL
 from src.core.security import get_token_pepper
+from src.crypto import EncryptionError
 from src.db.config_repository import (
     get_effective_config,
     get_node_configuration,
@@ -1701,7 +1702,13 @@ def admin_get_system_health(
     from src.db.models import Integration
 
     # Get all integrations for the org
-    integrations = session.query(Integration).filter(Integration.org_id == org_id).all()
+    # Deferred, because one unreadable config would fail the whole query.
+    integrations = (
+        session.query(Integration)
+        .options(defer(Integration.config))
+        .filter(Integration.org_id == org_id)
+        .all()
+    )
 
     integration_status = []
     for integration in integrations:
@@ -1710,11 +1717,16 @@ def admin_get_system_health(
             "error": "error",
             "disconnected": "not_configured",
         }
+        status = status_map.get(integration.status, "not_configured")
+        try:
+            integration.config
+        except EncryptionError:
+            status = "error"
         integration_status.append(
             {
-                "name": integration.integration_type,
-                "status": status_map.get(integration.status, "not_configured"),
-                "icon": integration.integration_type,
+                "name": integration.integration_id,
+                "status": status,
+                "icon": integration.integration_id,
             }
         )
 

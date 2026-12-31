@@ -382,9 +382,12 @@ def test_follow_up_recreates_only_a_sandbox_without_credentials(monkeypatch, lac
     fake.lacks_credentials.return_value = lacking
     monkeypatch.setattr(server, "sandbox_manager", fake)
     monkeypatch.setattr(server, "get_or_create_session_jwt", lambda *_a: ("jwt", 1))
+    monkeypatch.setattr(server, "mint_team_token", lambda *_a: "team-token")
     asyncio.run(server._investigate_inner(server.InvestigateRequest(prompt="x", thread_id="t1")))
     assert fake.delete_sandbox.call_count == lacking
     assert fake.create_sandbox.call_count == lacking
+    if lacking:
+        assert fake.create_sandbox.call_args.kwargs["team_token"] == "team-token"
     assert fake.reset_sandbox_ttl.call_count == 1 - lacking
 
 

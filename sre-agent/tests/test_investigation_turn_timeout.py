@@ -31,7 +31,7 @@ def test_turn_timeout_finalizes_run_and_emits_error(monkeypatch):
     def fake_finalize(**kwargs):
         finalized.update(kwargs)
 
-    async def fake_start(thread_id, team_config, resume):
+    async def fake_start(thread_id, team_config, resume, env=None):
         return _StubSession()
 
     monkeypatch.setattr(server_simple, "finalize_investigation", fake_finalize)

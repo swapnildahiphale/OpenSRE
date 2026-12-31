@@ -116,7 +116,7 @@ def test_start_interactive_session_falls_back_when_resume_fails(monkeypatch):
     starts = []
 
     class FakeSession:
-        def __init__(self, thread_id, team_config=None, resume=None):
+        def __init__(self, thread_id, team_config=None, resume=None, env=None):
             self.thread_id = thread_id
             self.resume = resume
             self.client = object()
@@ -140,7 +140,7 @@ def test_start_interactive_session_falls_back_when_resume_fails(monkeypatch):
 
 def test_start_interactive_session_reraises_when_no_resume(monkeypatch):
     class FakeSession:
-        def __init__(self, thread_id, team_config=None, resume=None):
+        def __init__(self, thread_id, team_config=None, resume=None, env=None):
             self.resume = resume
             self.client = None
 

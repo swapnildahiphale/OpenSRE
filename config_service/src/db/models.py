@@ -61,6 +61,11 @@ class NodeType(str, enum.Enum):
     team = "team"
 
 
+def _encrypted_text(**kwargs: Any) -> Mapped[Any]:
+    """Deferred: a row saved with another ENCRYPTION_KEY can still be loaded and overwritten."""
+    return mapped_column(EncryptedText, deferred=True, **kwargs)  # pragma: allowlist secret
+
+
 class OrgNode(Base):
     __tablename__ = "org_nodes"
 
@@ -1371,10 +1376,10 @@ class SlackApp(Base):
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     app_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
-    # Encrypted Slack app credentials
-    client_id: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
-    client_secret: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
-    signing_secret: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
+    # Encrypted Slack app credentials.
+    client_id: Mapped[Optional[str]] = _encrypted_text()
+    client_secret: Mapped[Optional[str]] = _encrypted_text()
+    signing_secret: Mapped[Optional[str]] = _encrypted_text()
 
     bot_scopes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     oauth_redirect_url: Mapped[Optional[str]] = mapped_column(
@@ -1426,22 +1431,20 @@ class SlackInstallation(Base):
 
     app_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     # Encrypted Slack OAuth tokens using Fernet
-    bot_token: Mapped[str] = mapped_column(EncryptedText, nullable=False)
+    bot_token: Mapped[str] = _encrypted_text(deferred_group="tokens")
     bot_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     bot_user_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     bot_scopes: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True
     )  # Comma-separated
 
-    user_token: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
+    user_token: Mapped[Optional[str]] = _encrypted_text(deferred_group="tokens")
     user_scopes: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True
     )  # Comma-separated
 
     # Encrypted webhook URL (contains sensitive token parameter)
-    incoming_webhook_url: Mapped[Optional[str]] = mapped_column(
-        EncryptedText, nullable=True
-    )
+    incoming_webhook_url: Mapped[Optional[str]] = _encrypted_text(deferred_group="tokens")
     incoming_webhook_channel: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
     )
@@ -1621,7 +1624,7 @@ class GitHubInstallation(Base):
     repositories: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
 
     # Webhook secret for this installation (encrypted)
-    webhook_secret: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
+    webhook_secret: Mapped[Optional[str]] = _encrypted_text()
 
     # Installation status
     status: Mapped[str] = mapped_column(

@@ -10,6 +10,9 @@ version: '3.8'
 #             teams-bot (--profile teams / make dev-teams)
 #             litellm (--profile litellm)
 #
+# Secrets come from .env and have no defaults: `make dev` generates them  # pragma: allowlist secret
+# (scripts/dev-secrets.py). Ports are published on 127.0.0.1 only.
+#
 # Usage:
 #   make dev         Start core services
 #   make dev-teams   Core + Teams bot
@@ -29,10 +32,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: opensre
-      POSTGRES_PASSWORD: localdev
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run make dev to generate it}
       POSTGRES_DB: opensre
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -56,9 +59,9 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+psycopg2://opensre:localdev@postgres:5432/opensre?sslmode=disable
-      TOKEN_PEPPER: ${TOKEN_PEPPER:-localdev-pepper-must-be-32-chars-minimum!!}
-      ADMIN_TOKEN: ${ADMIN_TOKEN:-local-admin-token}
+      DATABASE_URL: postgresql+psycopg2://opensre:${POSTGRES_PASSWORD:?run make dev to generate it}@postgres:5432/opensre?sslmode=disable
+      TOKEN_PEPPER: ${TOKEN_PEPPER:?run make dev to generate it}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?run make dev to generate it}  # pragma: allowlist secret
       ADMIN_AUTH_MODE: token
       TEAM_AUTH_MODE: token
       SSO_DEFAULT_TEAM_NODE_ID: ${SSO_DEFAULT_TEAM_NODE_ID:-default}
@@ -67,15 +70,14 @@ services:
       DEFAULT_ORG_ID: ${DEFAULT_ORG_ID:-local}
       SEED_ORG_ID: ${SEED_ORG_ID:-local}
       SEED_TEAM_NODE_ID: ${SEED_TEAM_NODE_ID:-default}
-      IMPERSONATION_JWT_SECRET: local-dev-impersonation-secret-32chars!!
+      IMPERSONATION_JWT_SECRET: ${IMPERSONATION_JWT_SECRET:?run make dev to generate it}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: console
       ENV_FILE_PATH: /repo/.env  # Path to .env file for write-back
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
-      # Set in .env (see .env.example — config_service/scripts/generate-encryption-key.py).
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY}  # pragma: allowlist secret
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:?run make dev to generate it}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?run make dev to generate it}
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     volumes:
       # Mount config directory for YAML config in local mode
       - ./config_service/config:/app/config:rw
@@ -102,10 +104,10 @@ services:
     container_name: opensre-neo4j
     restart: unless-stopped
     ports:
-      - "7475:7474"
-      - "7688:7687"
+      - "127.0.0.1:7475:7474"
+      - "127.0.0.1:7688:7687"
     environment:
-      NEO4J_AUTH: ${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:-localdev}
+      NEO4J_AUTH: ${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:?run make dev to generate it}  # pragma: allowlist secret
       NEO4J_PLUGINS: '["apoc"]'
     volumes:
       - neo4j-data:/data
@@ -133,7 +135,7 @@ services:
       - ./litellm_config.yaml:/app/config.yaml:ro
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     ports:
-      - "4001:4000"
+      - "127.0.0.1:4001:4000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/readiness')"]
       interval: 10s
@@ -163,10 +165,17 @@ services:
     env_file:
       - .env
     environment:
+      # .env is shared; these belong to config-service and postgres only.
+      - ADMIN_TOKEN=  # pragma: allowlist secret
+      - ENCRYPTION_KEY=
+      - IMPERSONATION_JWT_SECRET=
+      - JWT_SECRET=
+      - POSTGRES_PASSWORD=
+      - TOKEN_PEPPER=
       # Config service integration
       - CONFIG_SERVICE_URL=http://config-service:8080
-      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
-      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:-opensre-local-investigate-dev-token}  # pragma: allowlist secret
+      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:?run make dev to generate it}
+      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:?run make dev to generate it}
       - WEB_UI_PUBLIC_BASE_URL=${WEB_UI_PUBLIC_BASE_URL:-http://localhost:3002}
       # Tenant context for config loading
       - OPENSRE_TENANT_ID=local
@@ -179,7 +188,7 @@ services:
       # Neo4j — credentials from repo .env; URI is always in-network (not NEO4J_URI from .env)
       - NEO4J_URI=bolt://neo4j:7687
       - NEO4J_USERNAME=${NEO4J_USERNAME:-neo4j}
-      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-localdev}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:?run make dev to generate it}  # pragma: allowlist secret
       - NEO4J_DATABASE=${NEO4J_DATABASE:-neo4j}
       # Coralogix config
       - CORALOGIX_DOMAIN=${CORALOGIX_DOMAIN:-}
@@ -271,7 +280,7 @@ services:
         max-size: "10m"
         max-file: "3"
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     networks:
       - app_network
       - default  # Needs external access for API calls
@@ -307,7 +316,7 @@ services:
       - NEXT_PUBLIC_DEFAULT_ORG_ID=${DEFAULT_ORG_ID:-local}
       - ORG_ID=${ORG_ID:-local}
     ports:
-      - "3002:3000"
+      - "127.0.0.1:3002:3000"
     depends_on:
       config-service:
         condition: service_healthy
@@ -337,10 +346,18 @@ services:
     env_file:
       - .env
     environment:
+      # .env is shared; these belong to config-service and postgres only.
+      - ADMIN_TOKEN=  # pragma: allowlist secret
+      - ENCRYPTION_KEY=
+      - IMPERSONATION_JWT_SECRET=
+      - JWT_SECRET=
+      - POSTGRES_PASSWORD=
+      - TOKEN_PEPPER=
+      - NEO4J_PASSWORD=  # pragma: allowlist secret
       - SRE_AGENT_URL=http://sre-agent:8000
       - CONFIG_SERVICE_URL=http://config-service:8080
-      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
-      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:-opensre-local-investigate-dev-token}  # pragma: allowlist secret
+      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:?run make dev to generate it}
+      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:?run make dev to generate it}
       - CONFIG_MODE=${CONFIG_MODE:-}
     depends_on:
       - sre-agent
@@ -379,13 +396,21 @@ services:
     env_file:
       - .env
     environment:
+      # .env is shared; these belong to config-service and postgres only.
+      - ADMIN_TOKEN=  # pragma: allowlist secret
+      - ENCRYPTION_KEY=
+      - IMPERSONATION_JWT_SECRET=
+      - JWT_SECRET=
+      - POSTGRES_PASSWORD=
+      - TOKEN_PEPPER=
+      - NEO4J_PASSWORD=  # pragma: allowlist secret
       - SRE_AGENT_URL=http://sre-agent:8000
-      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-opensre-local-internal-auth-dev-token}  # pragma: allowlist secret
-      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:-opensre-local-investigate-dev-token}  # pragma: allowlist secret
+      - INTERNAL_SERVICE_SECRET=
+      - INVESTIGATE_AUTH_TOKEN=${INVESTIGATE_AUTH_TOKEN:?run make dev to generate it}
       - WEB_UI_PUBLIC_BASE_URL=${WEB_UI_PUBLIC_BASE_URL:-http://localhost:3002}
       - PORT=3978
     ports:
-      - "3978:3978"
+      - "127.0.0.1:3978:3978"
     depends_on:
       - sre-agent
     security_opt:

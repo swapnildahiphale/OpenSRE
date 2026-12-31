@@ -21,6 +21,7 @@ import os
 import secrets
 
 from fastapi import HTTPException, Request
+from runtime_secrets import is_placeholder_secret
 
 logger = logging.getLogger(__name__)
 
@@ -46,19 +47,24 @@ def bearer_token(request: Request) -> str:
     return token
 
 
-def reject_short_token(service_name: str, token: str) -> None:
+def reject_weak_token(service_name: str, token: str) -> None:
     """Exit if the shared service token is weak enough to guess."""
     if len(token) < MIN_TOKEN_LENGTH:
         raise SystemExit(
             f"{service_name}: INVESTIGATE_AUTH_TOKEN must be at least "
             f"{MIN_TOKEN_LENGTH} characters (generate one with: openssl rand -hex 32)"
         )
+    if is_placeholder_secret(token):
+        raise SystemExit(
+            f"{service_name}: INVESTIGATE_AUTH_TOKEN is a value published in the "
+            "OpenSRE repository (generate one with: openssl rand -hex 32)"
+        )
 
 
 def assert_startup_auth_config(service_name: str) -> None:
     """Exit unless a strong token is configured or the dev override is set."""
     if AUTH_TOKEN:
-        reject_short_token(service_name, AUTH_TOKEN)
+        reject_weak_token(service_name, AUTH_TOKEN)
         return
     if ALLOW_UNAUTH:
         logger.warning("%s: running WITHOUT authentication", service_name)

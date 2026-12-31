@@ -27,14 +27,27 @@ This chart expects these Kubernetes Secrets (typically created by ESO):
 - **Service-to-service auth** (required)
   - Secret: `opensre-jwt-secret` (synced via `externalSecrets.contract.jwtSecret`)
   - Keys:
-    - `INTERNAL_SERVICE_SECRET` — sent as `X-Internal-Service` on `config-service` `/api/v1/internal/*`
+    - `INTERNAL_SERVICE_SECRET` — authenticates callers of `config-service` `/api/v1/internal/*` (agent, orchestrator, slack-bot, k8s-gateway, cleanup CronJob)
     - `INVESTIGATE_AUTH_TOKEN` — bearer token for `sre-agent` `/investigate` (shared with orchestrator, slack-bot, teams-bot)
     - `JWT_SECRET` — sandbox credential injection (unchanged)
     - `SANDBOX_TOKEN_SECRET` — sandbox mode only; key for per-sandbox credentials (agent and sandbox-router)
 
-Self-hosted (`externalSecrets.enabled: false`): put `INTERNAL_SERVICE_SECRET` and `ENCRYPTION_KEY` in `opensre-config-service-env`, and both `INTERNAL_SERVICE_SECRET` + `INVESTIGATE_AUTH_TOKEN` in `opensre-sre-agent-env` (see `docs/SELF_HOSTED_SIMPLE_INSTALL.md`). The agent-runs cleanup CronJob reads `INTERNAL_SERVICE_SECRET` from `opensre-config-service-env` in that profile.
+Self-hosted (`externalSecrets.enabled: false`): put `INTERNAL_SERVICE_SECRET` and `ENCRYPTION_KEY` in `opensre-config-service-env`, and `INVESTIGATE_AUTH_TOKEN` in `opensre-sre-agent-env` (see `docs/SELF_HOSTED_SIMPLE_INSTALL.md`). Every pod that needs one of them reads it from there.
 
-Generate values with `openssl rand -hex 32`. Credential reads on internal routes also require `X-Org-Id` to match the path org.
+Generate values with `openssl rand -hex 32`. Placeholders such as `change-me` are treated as unset.
+
+The render fails when a pod would reference a secret that has no source:
+
+| `externalSecrets.enabled` | Source | Fails when |
+|---|---|---|
+| `true` | `externalSecrets.contract.jwtSecret` and `.encryptionKey` | A contract is disabled or its remote key is empty. `ENCRYPTION_KEY` may instead come from your own Secret named in `services.configService.encryptionKey` | <!-- pragma: allowlist secret -->
+| `false` | Secrets named under `secrets.*` (`contract.*` is ignored) | `secrets.configServiceEnv` or `secrets.sreAgentEnv` is empty |
+
+`helm lint` does not report these; use `helm template`.
+
+`services.configService.requireSignedCredentialReads: true` makes config-service refuse the raw shared secret on credential reads; turn it on once every caller sends signed service tokens (`config_service/README.md`). <!-- pragma: allowlist secret -->
+
+**k8s-gateway**: `/api/v1/internal/k8s-clusters/*` now requires `X-Internal-Service`. The chart passes `INTERNAL_SERVICE_SECRET` to the gateway, but the gateway image must be a version that sends it.
 
 Optional (single-tenant/dev):
 - **Agent team token**
@@ -209,7 +222,8 @@ Neither value is passed to a sandbox. Both are read from `opensre-jwt-secret` wi
 External Secrets, or from `opensre-sre-agent-env` when `externalSecrets.enabled=false`.
 In that profile `JWT_SECRET` also belongs in `opensre-sre-agent-env`. With External Secrets,
 `externalSecrets.contract.jwtSecret.enabled` must stay on; rendering fails otherwise. Both
-values need 32+ characters, or the agent and router exit at startup.
+values need 32+ characters and must not be published in this repository. Otherwise the router
+exits at startup, and the agent exits or answers 503.
 
 Each directly created sandbox gets its own Secret (label `component=sandbox-credentials`)
 holding its Envoy config, with its JWT, and its tokens. The Sandbox owns it, so Kubernetes

@@ -12,8 +12,9 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
+from ...crypto import DecryptionError
 from ...db.models import Integration, SecurityPolicy, TokenAudit, TokenPermission
 from ...db.session import get_db
 from .admin import check_org_access, require_admin
@@ -200,6 +201,36 @@ async def get_token_audit(
 # =============================================================================
 
 
+def _integrations(db: Session, org_id: str):
+    """Without ``config``: decrypting it fails for a row saved with another key."""
+    return (
+        db.query(Integration)
+        .options(defer(Integration.config))
+        .filter(Integration.org_id == org_id)
+    )
+
+
+def _integration_response(integration: Integration) -> IntegrationResponse:
+    status, error_message = integration.status, integration.error_message
+    try:
+        config = integration.config
+    except DecryptionError:
+        config, status = {}, "error"
+        error_message = (
+            "The credentials were saved with another ENCRYPTION_KEY. Enter them again."
+        )
+    return IntegrationResponse(
+        org_id=integration.org_id,
+        integration_id=integration.integration_id,
+        status=status,
+        display_name=integration.display_name,
+        config=config,
+        last_checked_at=integration.last_checked_at,
+        error_message=error_message,
+        updated_at=integration.updated_at,
+    )
+
+
 @router.get("/integrations", response_model=List[IntegrationResponse])
 async def list_integrations(
     org_id: str,
@@ -208,7 +239,7 @@ async def list_integrations(
 ):
     """List all integrations for an organization."""
     check_org_access(admin, org_id)
-    integrations = db.query(Integration).filter(Integration.org_id == org_id).all()
+    integrations = _integrations(db, org_id).all()
 
     # If no integrations exist, return default list
     if not integrations:
@@ -251,7 +282,7 @@ async def list_integrations(
             for i in default_integrations
         ]
 
-    return [IntegrationResponse.model_validate(i) for i in integrations]
+    return [_integration_response(i) for i in integrations]
 
 
 @router.get("/integrations/{integration_id}", response_model=IntegrationResponse)
@@ -264,18 +295,15 @@ async def get_integration(
     """Get a specific integration."""
     check_org_access(admin, org_id)
     integration = (
-        db.query(Integration)
-        .filter(
-            Integration.org_id == org_id,
-            Integration.integration_id == integration_id,
-        )
+        _integrations(db, org_id)
+        .filter(Integration.integration_id == integration_id)
         .first()
     )
 
     if not integration:
         raise HTTPException(status_code=404, detail="Integration not found")
 
-    return IntegrationResponse.model_validate(integration)
+    return _integration_response(integration)
 
 
 @router.put("/integrations/{integration_id}", response_model=IntegrationResponse)
@@ -289,11 +317,8 @@ async def update_integration(
     """Update an integration."""
     check_org_access(admin, org_id)
     integration = (
-        db.query(Integration)
-        .filter(
-            Integration.org_id == org_id,
-            Integration.integration_id == integration_id,
-        )
+        _integrations(db, org_id)
+        .filter(Integration.integration_id == integration_id)
         .first()
     )
 
@@ -316,9 +341,14 @@ async def update_integration(
     integration.updated_at = datetime.utcnow()
 
     db.commit()
-    db.refresh(integration)
 
-    return IntegrationResponse.model_validate(integration)
+    saved = (
+        _integrations(db, org_id)
+        .filter(Integration.integration_id == integration_id)
+        .populate_existing()
+        .one()
+    )
+    return _integration_response(saved)
 
 
 class IntegrationTestRequest(BaseModel):

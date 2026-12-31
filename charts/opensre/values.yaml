@@ -246,6 +246,9 @@ services:
     encryptionKey:
       secretName: opensre-config-encryption
       secretKey: ENCRYPTION_KEY
+    # Refuse the raw INTERNAL_SERVICE_SECRET on credential reads; callers must send
+    # org-bound signed tokens. sre-agent does; check other callers before enabling.
+    requireSignedCredentialReads: false
     replicas: 1
     servicePort: 8080
     resources:

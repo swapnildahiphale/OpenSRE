@@ -1,6 +1,7 @@
 """Cryptographic utilities for config-service."""
 
 from .encryption import (
+    DecryptionError,
     EncryptionError,
     EncryptionService,
     decrypt,
@@ -13,6 +14,7 @@ from .sqlalchemy_types import EncryptedJSONB, EncryptedText
 
 __all__ = [
     "EncryptionService",
+    "DecryptionError",
     "EncryptionError",
     "encrypt",
     "decrypt",

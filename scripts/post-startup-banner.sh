@@ -12,15 +12,11 @@ BOLD='\033[1m'
 DIM='\033[2m'
 NC='\033[0m'
 
-# Read admin token from .env (default from docker-compose)
+# Compose gives the shell environment precedence over .env.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$SCRIPT_DIR/banner.sh"
-ADMIN_TOKEN="${ADMIN_TOKEN:-local-admin-token}"
-if [[ -f "$PROJECT_ROOT/.env" ]]; then
-  val=$(grep -E '^ADMIN_TOKEN=' "$PROJECT_ROOT/.env" 2>/dev/null | head -1 | cut -d= -f2- || true)
-  [[ -n "$val" ]] && ADMIN_TOKEN="$val"
-fi
+ADMIN_TOKEN="${ADMIN_TOKEN:-$(sed -n 's/^ADMIN_TOKEN=//p' "$PROJECT_ROOT/.env" | tail -1)}"  # pragma: allowlist secret
 
 echo ""
 print_banner "$GREEN"

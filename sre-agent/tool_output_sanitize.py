@@ -1,7 +1,10 @@
-"""Sanitize env/printenv Bash tool output before SSE stream and DB persistence.
+"""Sanitize tool output before SSE stream and DB persistence.
 
-Keeps variable names visible for debugging; strips all values so secrets never
-land in traces or the web UI.
+Known secret values are removed from every tool's output, however they were read
+(``echo $VAR``, ``/proc/self/environ``, a config file). ``env``-style dumps keep
+variable names for debugging and lose every value. A secret the model re-encodes
+(base64, reversed) is not recognised, so this backs up keeping secrets out of the
+shell's environment; it does not replace it.
 """
 
 from __future__ import annotations
@@ -9,6 +12,8 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+
+from runtime_secrets import redact_text
 
 # Env-dump commands: match as shell words, not filename suffixes like ".env".
 _ENV_CMD = re.compile(r"(?:^|[|;&]\s*)(?:/usr/bin/)?env(?:\s|$|[|;&])")
@@ -132,14 +137,11 @@ def sanitize_tool_end_payload(
     error: str | None,
 ) -> tuple[str | None, str | None]:
     """Entry point for hooks and persistence. Returns (output, error)."""
-    if tool_name != "Bash":
-        return output, error
-
-    command = _extract_command(tool_input)
-    if not command or not is_env_dump_command(command):
-        return output, error
-
+    command = _extract_command(tool_input) if tool_name == "Bash" else None
+    if command:
+        output = sanitize_bash_output(command, output)
+        error = sanitize_bash_output(command, error) if error else error
     return (
-        sanitize_bash_output(command, output),
-        sanitize_bash_output(command, error) if error else error,
+        redact_text(output) if output else output,
+        redact_text(error) if error else error,
     )

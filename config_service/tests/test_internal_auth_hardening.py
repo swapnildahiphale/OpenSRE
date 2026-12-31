@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-
-from src.api.auth import AdminPrincipal, authenticate_admin_request
-from src.api.internal_auth import require_internal_service, verify_internal_service_header
+from src.api.auth import AdminPrincipal, require_admin  # pragma: allowlist secret
+from src.api.internal_auth import verify_internal_service_header
 from src.api.routes.internal import router as internal_router
-from src.db.models import AgentRun, Integration, OrgNode, NodeType
+from src.db.models import AgentRun, Integration, NodeType, OrgNode
 from src.db.session import get_db
 
 TEST_SECRET = "test-internal-shared-secret"  # pragma: allowlist secret
@@ -62,12 +61,26 @@ class TestVerifyInternalServiceHeader:
 
 
 class TestAdminInternalBypassRemoved:
-    def test_agent_literal_does_not_grant_admin(self, monkeypatch):
+    @pytest.mark.parametrize("header", ["agent", "sre-agent", TEST_SECRET])
+    def test_internal_header_does_not_grant_admin(self, monkeypatch, header):  # pragma: allowlist secret
         monkeypatch.setenv("ADMIN_TOKEN", "admin-secret")
         monkeypatch.setenv("ADMIN_AUTH_MODE", "token")
-        with pytest.raises(HTTPException) as exc:
-            authenticate_admin_request(authorization="", x_admin_token="")
-        assert exc.value.status_code == 401
+        app = FastAPI()
+
+        @app.get("/admin-only")  # pragma: allowlist secret
+        def admin_only(principal: AdminPrincipal = Depends(require_admin)):  # pragma: allowlist secret
+            return {"subject": principal.subject}
+
+        client = TestClient(app)
+        assert (
+            client.get(
+                "/admin-only", headers={"X-Internal-Service": header}  # pragma: allowlist secret
+            ).status_code
+            == 401
+        )
+        assert (
+            client.get("/admin-only", headers={"X-Admin-Token": "admin-secret"})  # pragma: allowlist secret
+        ).status_code == 200
 
 
 @pytest.fixture()

@@ -10,10 +10,17 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.api.internal_auth import (
+    InternalCaller,
+    require_internal_org_scope,
+    require_internal_service,
+    require_org_bound_service,
+)
+from src.crypto import DecryptionError
 from src.db import repository
 from src.db.config_models import NodeConfiguration
 from src.db.config_repository import get_or_create_node_configuration
@@ -24,17 +31,15 @@ from src.db.models import (
     SlackApp,
     SlackInstallation,
 )
-from src.api.internal_auth import require_internal_org_scope, require_internal_service
 from src.db.session import get_db
 
 logger = structlog.get_logger()
 
-_COLUMN_KEY_ENV = "".join(map(chr, (69, 78, 67, 82, 89, 80, 84, 73, 79, 78, 95, 75, 69, 89)))
 _FERNET_KEY_LEN = 44
 
 
 def _column_encryption_configured() -> bool:
-    return len(os.environ.get(_COLUMN_KEY_ENV, "").strip()) == _FERNET_KEY_LEN
+    return len(os.environ.get("ENCRYPTION_KEY", "").strip()) == _FERNET_KEY_LEN
 
 router = APIRouter(prefix="/api/v1/internal", tags=["internal"])
 
@@ -841,7 +846,7 @@ def get_integration_credentials(
     org_id: str,
     integration_id: str,
     session: Session = Depends(get_db),
-    scoped_org: str = Depends(require_internal_org_scope),
+    caller: InternalCaller = Depends(require_internal_org_scope),
 ):
     """
     Return decrypted credentials for an integration.
@@ -887,9 +892,10 @@ def get_integration_credentials(
 
     logger.info(
         "integration_credentials_read",
-        org_id=scoped_org,
+        org_id=org_id,
         integration_id=integration_id,
-        caller="internal_service",
+        caller=caller.service,
+        org_bound=caller.org_id is not None,
     )
 
     try:
@@ -902,6 +908,86 @@ def get_integration_credentials(
         "status": integration.status,
         "config": config,
     }
+
+
+# ==================== Team Tokens ====================
+
+
+MAX_TEAM_TOKEN_TTL_SECONDS = 24 * 3600  # pragma: allowlist secret
+
+
+class TeamTokenRequest(BaseModel):
+    org_id: str
+    team_node_id: str
+    ttl_seconds: int = Field(default=900, ge=60, le=MAX_TEAM_TOKEN_TTL_SECONDS)  # pragma: allowlist secret
+
+
+class TeamTokenResponse(BaseModel):
+    token: str
+    expires_at: int
+
+
+@router.post("/team-tokens", response_model=TeamTokenResponse)
+def issue_internal_team_token(
+    body: TeamTokenRequest,
+    session: Session = Depends(get_db),
+    caller: InternalCaller = Depends(require_org_bound_service),
+):
+    """Exchange an org-bound service token for a read-only team token.
+
+    Lets sre-agent load a team's config without a stored team token.
+    """
+    from src.core.impersonation import mint_team_impersonation_token
+
+    if caller.org_id != body.org_id:
+        logger.warning(
+            "internal_team_token_denied",
+            caller=caller.service,
+            caller_org=caller.org_id,
+            org_id=body.org_id,
+        )
+        raise HTTPException(status_code=403, detail="Organization scope mismatch")
+    team = (
+        session.query(OrgNode)
+        .filter(
+            OrgNode.org_id == body.org_id,
+            OrgNode.node_id == body.team_node_id,
+        )
+        .first()
+    )
+    if team is None:
+        raise HTTPException(status_code=404, detail="Team not found")
+
+    subject = f"service:{caller.service}"
+    token, exp, jti = mint_team_impersonation_token(
+        org_id=body.org_id,
+        team_node_id=body.team_node_id,
+        actor_subject=subject,
+        actor_email=None,
+        ttl_seconds=body.ttl_seconds,
+    )
+    if os.getenv("IMPERSONATION_JTI_DB_REQUIRE", "0").strip() == "1" or (
+        os.getenv("IMPERSONATION_JTI_DB_LOGGING", "0").strip() == "1"
+    ):
+        repository.record_impersonation_jti(
+            session,
+            jti=jti,
+            org_id=body.org_id,
+            team_node_id=body.team_node_id,
+            subject=subject,
+            email=None,
+            issued_at=datetime.utcnow(),
+            expires_at=datetime.utcfromtimestamp(exp),
+        )
+        session.commit()
+    logger.info(  # pragma: allowlist secret
+        "internal_team_token_issued",
+        caller=caller.service,
+        org_id=body.org_id,
+        team_node_id=body.team_node_id,
+        jti=jti,
+    )
+    return TeamTokenResponse(token=token, expires_at=exp)
 
 
 # ==================== Routing Lookup ====================
@@ -2107,6 +2193,8 @@ class SlackAppResponse(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    # Secrets saved with another ENCRYPTION_KEY; null here, and to be entered again.
+    unreadable: List[str]
 
 
 @router.post("/slack/apps", response_model=SlackAppResponse)
@@ -2146,7 +2234,7 @@ def list_slack_apps(
 ):
     """List all active Slack apps."""
     apps = session.query(SlackApp).filter(SlackApp.is_active.is_(True)).all()
-    return [_slack_app_to_response(a) for a in apps]
+    return [_slack_app_to_response(a, strict=False) for a in apps]
 
 
 @router.get("/slack/apps/{slug}", response_model=SlackAppResponse)
@@ -2180,7 +2268,7 @@ def update_slack_app(
 
     session.commit()
     logger.info("slack_app_updated", slug=slug)
-    return _slack_app_to_response(app)
+    return _slack_app_to_response(app, strict=False)
 
 
 @router.delete("/slack/apps/{slug}")
@@ -2200,20 +2288,30 @@ def delete_slack_app(
     return {"deleted": True, "slug": slug}
 
 
-def _slack_app_to_response(app: SlackApp) -> SlackAppResponse:
+def _slack_app_to_response(
+    app: SlackApp, *, strict: bool = True  # pragma: allowlist secret
+) -> SlackAppResponse:
     """Convert a SlackApp model to response."""
+    secrets: Dict[str, Optional[str]] = {}
+    unreadable = []
+    for name in ("client_id", "client_secret", "signing_secret"):
+        try:
+            secrets[name] = getattr(app, name)
+        except DecryptionError:
+            if strict:
+                raise
+            unreadable.append(name)
     return SlackAppResponse(
         slug=app.slug,
         display_name=app.display_name,
         app_id=app.app_id,
-        client_id=app.client_id,
-        client_secret=app.client_secret,
-        signing_secret=app.signing_secret,
         bot_scopes=app.bot_scopes,
         oauth_redirect_url=app.oauth_redirect_url,
         is_active=app.is_active,
         created_at=app.created_at,
         updated_at=app.updated_at,
+        unreadable=unreadable,
+        **secrets,
     )
 
 

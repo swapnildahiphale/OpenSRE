@@ -358,17 +358,22 @@ def set_fault_flag(scenario_name: str, enabled: bool) -> bool:
 def get_auth_token() -> str:
     """Agent auth: INVESTIGATE_AUTH_TOKEN or a minted config-service team token."""
     import os
+    import sys
+
     import requests
 
     service = (os.getenv("INVESTIGATE_AUTH_TOKEN") or "").strip()
     if service:
         return service
+    admin = (os.getenv("ADMIN_TOKEN") or "").strip()  # pragma: allowlist secret
+    if not admin:  # pragma: allowlist secret
+        sys.exit("Set INVESTIGATE_AUTH_TOKEN or ADMIN_TOKEN (values are in .env)")  # pragma: allowlist secret
 
     try:
         resp = requests.post(
             f"{CONFIG_URL}/api/v1/admin/orgs/local/teams/default/tokens",
             headers={
-                "Authorization": "Bearer local-admin-token",
+                "Authorization": f"Bearer {admin}",  # pragma: allowlist secret
                 "Content-Type": "application/json",
             },
             json={

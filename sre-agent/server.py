@@ -34,7 +34,9 @@ from dotenv import load_dotenv
 from events import error_event
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from internal_http import mint_team_token
 from pydantic import BaseModel, Field
+from runtime_secrets import describe_unusable_secret, get_secret
 from sandbox_manager import (
     SandboxAuthError,
     SandboxExecutionError,
@@ -43,7 +45,7 @@ from sandbox_manager import (
     SandboxManager,
     SandboxNotClaimedError,
 )
-from service_auth import bearer_token, reject_short_token, tokens_match
+from service_auth import bearer_token, reject_weak_token, tokens_match
 
 logger = logging.getLogger(__name__)
 
@@ -63,13 +65,14 @@ MAX_CONCURRENT_INVESTIGATIONS = int(os.getenv("MAX_CONCURRENT_INVESTIGATIONS", "
 _investigation_semaphore = asyncio.Semaphore(MAX_CONCURRENT_INVESTIGATIONS)
 
 # Service-to-service auth for /investigate and /interrupt (fail-closed).
-INVESTIGATE_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
+INVESTIGATE_AUTH_TOKEN = get_secret("INVESTIGATE_AUTH_TOKEN")
 
 if INVESTIGATE_AUTH_TOKEN:
-    reject_short_token("opensre-agent", INVESTIGATE_AUTH_TOKEN)
+    reject_weak_token("opensre-agent", INVESTIGATE_AUTH_TOKEN)
 else:
     logger.error(
-        "INVESTIGATE_AUTH_TOKEN is not set; /investigate and /interrupt fail closed with HTTP 503"
+        "%s; /investigate and /interrupt fail closed with HTTP 503",
+        describe_unusable_secret("INVESTIGATE_AUTH_TOKEN"),
     )
 
 
@@ -642,6 +645,24 @@ def _sandbox_ttl_hours() -> float:
     return (ttl_minutes if 1 <= ttl_minutes <= 1440 else 120) / 60
 
 
+def _mint_team_token(tenant_id: str, team_id: str) -> str:
+    """Team token for the sandbox, which must not hold the shared service secret.
+
+    A sandbox cannot load its config without one, so fail before creating it.
+    """
+    try:
+        return mint_team_token(tenant_id, team_id)
+    except Exception as e:
+        logger.error("No team token for %s/%s: %s", tenant_id, team_id, e)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"No team token for {tenant_id}/{team_id} from config-service. "
+                "Check CONFIG_SERVICE_URL, INTERNAL_SERVICE_SECRET and that the team exists."
+            ),
+        ) from e
+
+
 async def _investigate_inner(request: InvestigateRequest):
     """Inner investigation logic, called under semaphore."""
 
@@ -655,7 +676,6 @@ async def _investigate_inner(request: InvestigateRequest):
     # Extract tenant context (defaults for local dev)
     tenant_id = request.tenant_id or os.getenv("DEFAULT_TENANT_ID", "local")
     team_id = request.team_id or os.getenv("DEFAULT_TEAM_ID", "local")
-    team_token = request.team_token  # For config-driven agents (may be None)
 
     def replace_sandbox() -> SandboxInfo:  # pragma: allowlist secret
         jwt_token, _ = get_or_create_session_jwt(thread_id, tenant_id, team_id)
@@ -665,7 +685,7 @@ async def _investigate_inner(request: InvestigateRequest):
             team_id=team_id,
             ttl_hours=_sandbox_ttl_hours(),
             jwt_token=jwt_token,
-            team_token=team_token,
+            team_token=request.team_token or _mint_team_token(tenant_id, team_id),
         )
 
     # Create/reuse sandbox
@@ -677,6 +697,10 @@ async def _investigate_inner(request: InvestigateRequest):
         sandbox_info = None  # pragma: allowlist secret
 
     if not sandbox_info:
+        team_token = request.team_token or await asyncio.to_thread(
+            _mint_team_token, tenant_id, team_id
+        )
+
         # Get or create session JWT (reuses existing if still valid)
         jwt_token, _ = get_or_create_session_jwt(thread_id, tenant_id, team_id)
 

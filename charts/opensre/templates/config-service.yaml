@@ -42,7 +42,7 @@ spec:
           {{- else }}
           envFrom:
             - secretRef:
-                name: {{ .Values.secrets.configServiceEnv | quote }}
+                name: {{ required "secrets.configServiceEnv is required when externalSecrets.enabled=false" .Values.secrets.configServiceEnv | quote }}
           {{- end }}
           resources:
             requests:
@@ -102,6 +102,10 @@ spec:
               value: {{ default "admin:*" .Values.services.configService.adminPermissionsDefault | quote }}
             - name: DEFAULT_ORG_ID
               value: {{ .Values.global.configService.orgId | quote }}
+            {{- if .Values.services.configService.requireSignedCredentialReads }}
+            - name: INTERNAL_CREDENTIALS_REQUIRE_SIGNED_TOKEN
+              value: "1"
+            {{- end }}
             - name: ADMIN_GROUP_PERMISSIONS_JSON
               value: {{ default "{}" .Values.services.configService.adminGroupPermissionsJson | quote }}
             - name: OIDC_ENABLED
@@ -130,13 +134,7 @@ spec:
               value: {{ default "email" .Values.services.configService.oidc.emailClaim | quote }}
             - name: OIDC_SUBJECT_CLAIM
               value: {{ default "sub" .Values.services.configService.oidc.subjectClaim | quote }}
-            {{- if .Values.services.configService.encryptionKey }}
-            - name: ENCRYPTION_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.services.configService.encryptionKey.secretName }}
-                  key: {{ .Values.services.configService.encryptionKey.secretKey }}
-            {{- end }}
+{{- include "opensre.encryptionKeyEnv" . | nindent 12 }}
             {{- if .Values.services.configService.githubApp }}
             {{- if .Values.services.configService.githubApp.enabled }}
             - name: GITHUB_APP_ID
@@ -174,20 +172,18 @@ spec:
             - name: K8S_GATEWAY_PUBLIC_URL
               value: {{ printf "https://%s/gateway" .Values.ingress.host | quote }}
             {{- end }}
-            {{- if .Values.externalSecrets.contract.jwtSecret.enabled }}
-            - name: INTERNAL_SERVICE_SECRET  # pragma: allowlist secret
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.externalSecrets.contract.jwtSecret.secretName | default "opensre-jwt-secret" }}
-                  key: {{ .Values.externalSecrets.contract.jwtSecret.internalServiceSecretKey | default "INTERNAL_SERVICE_SECRET" }}  # pragma: allowlist secret
-            {{- end }}
+{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
           {{- else }}
           envFrom:
             - secretRef:
-                name: {{ .Values.secrets.configServiceEnv | quote }}
+                name: {{ required "secrets.configServiceEnv is required when externalSecrets.enabled=false" .Values.secrets.configServiceEnv | quote }}
           env:
             - name: DEFAULT_ORG_ID
               value: {{ .Values.global.configService.orgId | quote }}
+            {{- if .Values.services.configService.requireSignedCredentialReads }}
+            - name: INTERNAL_CREDENTIALS_REQUIRE_SIGNED_TOKEN
+              value: "1"
+            {{- end }}
             {{- if .Values.services.k8sGateway.enabled }}
             - name: K8S_GATEWAY_PUBLIC_URL
               value: {{ printf "https://%s/gateway" .Values.ingress.host | quote }}

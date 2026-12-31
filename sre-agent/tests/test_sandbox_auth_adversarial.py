@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+import runtime_secrets
 import yaml
 from fastapi.testclient import TestClient
 
@@ -129,6 +130,21 @@ def test_startup_fails_closed_without_token(flag):
     assert result.returncode != 0
 
 
+@pytest.mark.parametrize("name", ["INVESTIGATE_AUTH_TOKEN", "SANDBOX_TOKEN_SECRET"])
+def test_router_refuses_a_published_token_of_valid_length(name):
+    published = max(runtime_secrets._PUBLISHED, key=len)
+    assert len(published) >= 32
+    good = {"INVESTIGATE_AUTH_TOKEN": "a" * 40, "SANDBOX_TOKEN_SECRET": "b" * 40}
+    env = {**os.environ, "SANDBOX_NAMESPACE": "ns", **good}
+    run = [sys.executable, "-c", "import sandbox_router"]
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "sandbox-router")])
+    assert subprocess.run(run, env=env, capture_output=True).returncode == 0  # pragma: allowlist secret
+    refused = subprocess.run(run, env={**env, name: published}, capture_output=True, text=True)  # pragma: allowlist secret
+    assert refused.returncode != 0
+    assert f"{name} is a value published" in refused.stderr
+    assert published not in refused.stderr
+
+
 def test_compose_declares_each_env_var_once():
     compose = yaml.safe_load((ROOT.parent / "docker-compose.yml").read_text())
     for name, service in compose["services"].items():
@@ -138,10 +154,10 @@ def test_compose_declares_each_env_var_once():
             assert len(keys) == len(set(keys)), name
 
 
-def test_compose_agent_token_has_fallback_and_no_auth_bypass():
+def test_compose_publishes_no_agent_token_and_no_auth_bypass():
     text = (ROOT.parent / "docker-compose.yml").read_text()
     assert DEV_OVERRIDE not in text
     env = yaml.safe_load(text)["services"]["sre-agent"]["environment"]
     (token,) = [e for e in env if e.startswith("INVESTIGATE_AUTH_TOKEN=")]
-    fallback = token.partition(":-")[2].rstrip("}")
-    assert len(fallback) >= 32
+    # `make dev` generates it; without one the agent answers 503.
+    assert token.partition(":-")[2].rstrip("}") == ""

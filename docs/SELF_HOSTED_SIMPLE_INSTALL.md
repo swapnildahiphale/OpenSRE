@@ -49,22 +49,20 @@ ENCRYPTION_KEY="$(python3 -c 'from cryptography.fernet import Fernet; print(Fern
 
 kubectl create secret generic opensre-config-service-env -n opensre \
   --from-literal=DATABASE_URL='postgresql://opensre:YOUR_PASSWORD@opensre-postgresql:5432/opensre' \
-  --from-literal=ADMIN_TOKEN='change-me' \
-  --from-literal=TOKEN_PEPPER='change-me' \
-  --from-literal=IMPERSONATION_JWT_SECRET='change-me' \
+  --from-literal=TOKEN_PEPPER="$(openssl rand -hex 32)" \
+  --from-literal=IMPERSONATION_JWT_SECRET="$(openssl rand -hex 32)" \
   --from-literal=ENCRYPTION_KEY="${ENCRYPTION_KEY}" \
   --from-literal=INTERNAL_SERVICE_SECRET="${INTERNAL_SECRET}" \
   --from-literal=ADMIN_AUTH_MODE=token \
-  --from-literal=TEAM_AUTH_MODE=token
+  --from-literal=TEAM_AUTH_MODE=token \
+  --from-literal=ADMIN_TOKEN="$(openssl rand -hex 32)"  # pragma: allowlist secret
 kubectl create secret generic opensre-sre-agent-env -n opensre \
   --from-literal=ANTHROPIC_API_KEY='sk-ant-...' \
-  --from-literal=CONFIG_SERVICE_URL='http://opensre-config-service:8080' \
-  --from-literal=INTERNAL_SERVICE_SECRET="${INTERNAL_SECRET}" \
   --from-literal=INVESTIGATE_AUTH_TOKEN="${INVESTIGATE_TOKEN}" \
   --from-literal=OPENSRE_TENANT_ID='pilot' \
   --from-literal=OPENSRE_TEAM_ID='pilot' \
   --from-literal=NEO4J_URI='bolt://opensre-neo4j:7687' \
-  --from-literal=NEO4J_PASSWORD='change-me'
+  --from-literal=NEO4J_PASSWORD='YOUR_NEO4J_PASSWORD'  # pragma: allowlist secret
 # opensre-web-ui-env is optional; the chart sets in-cluster service URLs by default.
 
 helm upgrade --install opensre charts/opensre \
@@ -72,13 +70,21 @@ helm upgrade --install opensre charts/opensre \
   -f charts/opensre/values.self-hosted-simple.yaml
 ```
 
+Read the console sign-in token back with: <!-- pragma: allowlist secret -->
+
+```bash
+kubectl get secret opensre-config-service-env -n opensre -o jsonpath='{.data.ADMIN_TOKEN}' | base64 -d  # pragma: allowlist secret
+```
+
 ## Required secrets
+
+Placeholder values such as `change-me`, and values published in this repository, are treated as unset.
 
 | Secret | Keys (representative) |
 |--------|------------------------|
 | `opensre-config-service-env` | `DATABASE_URL`, `ADMIN_TOKEN`, `TOKEN_PEPPER`, **`ENCRYPTION_KEY`**, **`INTERNAL_SERVICE_SECRET`**, `IMPERSONATION_JWT_SECRET`, `ADMIN_AUTH_MODE=token`, `TEAM_AUTH_MODE=token` (see example above) |
-| `opensre-sre-agent-env` | `ANTHROPIC_API_KEY`, `CONFIG_SERVICE_URL`, **`INTERNAL_SERVICE_SECRET`**, **`INVESTIGATE_AUTH_TOKEN`** (required), `OPENSRE_TENANT_ID`, `OPENSRE_TEAM_ID`, graph bolt URI and password, `CLAUDE_CONFIG_DIR`, integration vars from `.env` |
-| `opensre-teams-bot-env` | If `teamsBot` is enabled: same **`INVESTIGATE_AUTH_TOKEN`** and **`INTERNAL_SERVICE_SECRET`** as the agent |
+| `opensre-sre-agent-env` | `ANTHROPIC_API_KEY`, **`INVESTIGATE_AUTH_TOKEN`** (required), `OPENSRE_TENANT_ID`, `OPENSRE_TEAM_ID`, graph bolt URI and password, `CLAUDE_CONFIG_DIR`, integration vars from `.env` |
+| `opensre-teams-bot-env` | If `teamsBot` is enabled: the `TEAMS_*` app credentials. `INVESTIGATE_AUTH_TOKEN` comes from `opensre-sre-agent-env` (or `secrets.investigateAuth`), not from this Secret |
 | `opensre-web-ui-env` | Optional; chart sets in-cluster service URLs |
 
 Embedded Postgres password: set `postgresql.auth.password` in site overlay and use the same value in `DATABASE_URL`.
@@ -98,7 +104,7 @@ For external RDS, use chart defaults (`hookEnabled: true`) — see the Migration
 | Caller | Credential |
 |--------|------------|
 | **Web UI** | Team token in `opensre_session_token` cookie (paste at Settings or `POST /api/session/login`). BFF forwards `Authorization: Bearer` to the agent. |
-| **Slack / Teams bots** | `INVESTIGATE_AUTH_TOKEN` on the bot Deployment (must match the agent). |
+| **Slack / Teams bots** | `INVESTIGATE_AUTH_TOKEN`; the chart reads it from the same Secret as the agent. |
 | **Scripts / curl** | `INVESTIGATE_AUTH_TOKEN` **or** a team token from config-service. |
 
 Optional rate limits (chart values `services.agent.simpleModeAuth.rateLimits`, or env `SIMPLE_MODE_*`) apply to `POST /investigate` and `POST /memory/search`.
@@ -109,8 +115,8 @@ Investigation wall-clock limits (chart `services.agent.simpleModeAuth.investigat
 
 Before upgrading the agent image or chart:
 
-1. Add **`INVESTIGATE_AUTH_TOKEN`** to `opensre-sre-agent-env` (and to bot secrets if used).
-2. Restart the agent. If the variable is missing, the process logs an error at startup and API callers receive **HTTP 503** with `"Service authentication is not configured"` (not an opaque 500).
+1. Add **`INVESTIGATE_AUTH_TOKEN`** to `opensre-sre-agent-env`. The bots read it from there too.
+2. Restart the agent. If the key is missing from the Secret, the pod does not start (`CreateContainerConfigError`). If it is a placeholder, the agent starts and answers **HTTP 503**.
 3. Issue team tokens for the web UI (below) if operators still use token login.
 
 ## Seed org / team (first install)
@@ -175,16 +181,45 @@ helm upgrade --install opensre charts/opensre \
 
 Company-specific overlays (hosts, IRSA, extra skills images) belong in a private overlay repo, not in this tree.
 
-## Upgrading / breaking change (internal service auth)
+## Upgrading / breaking change (service and tenant auth)
 
-Before upgrading to a release that includes fail-closed internal auth:
+Before upgrading, check the two Secrets. Changing one key with `kubectl patch` keeps the rest.
 
-1. Generate `INTERNAL_SERVICE_SECRET` and `INVESTIGATE_AUTH_TOKEN` (`openssl rand -hex 32`).
-2. Add `INTERNAL_SERVICE_SECRET` to **config-service** and every caller (sre-agent, orchestrator, slack-bot, teams-bot env secrets, agent-runs cleanup CronJob source secret).
-3. Add matching `INVESTIGATE_AUTH_TOKEN` to sre-agent and every component that calls `/investigate`.
-4. Roll pods. If secrets are missing, **config-service** logs `INTERNAL_SERVICE_SECRET is not set` at startup and internal routes return **503**; **sre-agent** logs missing tokens and returns **503** on protected routes.
+| Key | Secret | Notes |
+|-----|--------|-------|
+| `INTERNAL_SERVICE_SECRET` | `opensre-config-service-env` | `openssl rand -hex 32`. The chart gives this value to the agent and the other callers |
+| `INVESTIGATE_AUTH_TOKEN` | `opensre-sre-agent-env` | `openssl rand -hex 32`. The bots read it from here |
+| `ENCRYPTION_KEY` | `opensre-config-service-env` | Fernet key. **Keep the current one if you have it**: credentials saved with another key can no longer be read until you save them again; see [After an `ENCRYPTION_KEY` change](#after-an-encryption_key-change) |
+| `ADMIN_TOKEN`, `TOKEN_PEPPER`, `IMPERSONATION_JWT_SECRET` | `opensre-config-service-env` | Replace them if they are still `change-me`, as an earlier version of this page showed. A new `TOKEN_PEPPER` invalidates every team and org token, so issue new ones | <!-- pragma: allowlist secret -->
 
-Internal credential reads require `X-Internal-Service` (the secret value) and `X-Org-Id` matching the path org.
+1. Update the Secrets.
+2. Upgrade config-service first, then the agent and web UI, then anything else that calls config-service. Use images built from the same release: an older agent identifies its team with headers only, which config-service now refuses with 401.
+3. Check the pods.
+
+What a missing value looks like:
+
+| Problem | Result |
+|---------|--------|
+| `INTERNAL_SERVICE_SECRET` or `INVESTIGATE_AUTH_TOKEN` key missing from its Secret | Pods that reference it stay in `CreateContainerConfigError`. config-service itself starts, and its internal routes return **503** |
+| Value is a placeholder | The pod starts, logs which secret to replace, and the affected routes return **503** |
+| `ENCRYPTION_KEY` missing or not a Fernet key | config-service starts. Reading or saving an encrypted credential returns **503** |
+| `ENCRYPTION_KEY` changed | Credentials saved with the old key cannot be read; see below |
+| External Secrets on, but no contract provides a secret | `helm template` / `helm upgrade` fails with the name of the secret |
+
+### After an `ENCRYPTION_KEY` change
+
+There is no re-encryption tool. Restore the old key, or enter each credential again:
+
+| Credential | Until then | Enter it again with |
+|------------|------------|---------------------|
+| Integration | Reading it returns **503**. The integration list and the org health page show `error` | `PUT /api/v1/admin/orgs/{org_id}/integrations/{id}` with the full `config` | <!-- pragma: allowlist secret -->
+| Slack app (`client_id`, `client_secret`, `signing_secret`) | Reading the app returns **503**. The app list names the lost values in `unreadable` | `PATCH /api/v1/internal/slack/apps/{slug}` with all three |
+| Slack workspace (bot and user token) | Finding the installation returns **503**. So does the config of a team in a `slack-<workspace>` org that has no bot token of its own | Reinstall the Slack app in the workspace, or `POST /api/v1/internal/slack/installations` |
+| GitHub installation (webhook secret) | Everything else about the installation still works; no route returns the secret | `POST /api/v1/internal/github/installations` with `webhook_secret` |
+
+Integration values in a team's config (the config editor) are not encrypted with this key and are not affected.
+
+Callers read one org's credentials with a signed, short-lived token (see `config_service/README.md`). Set `services.configService.requireSignedCredentialReads: true` to refuse the raw shared secret there. The agent supports this; leave it off while a caller that sends the raw secret still reads credentials. <!-- pragma: allowlist secret -->
 
 ## Neo4j backups (optional)
 
