@@ -17,7 +17,6 @@ from memory.neo4j_conn import (
     NEO4J_USERNAME,
     get_driver,
 )
-from runtime_secrets import get_secret
 
 logger = logging.getLogger(__name__)
 
@@ -28,17 +27,8 @@ class KubernetesGraphTools:
     def __init__(self):
         """Initialize the Neo4j connection."""
         self.driver = None
-        self.openai_client = None
 
         try:
-            # Initialize OpenAI client for Cypher generation if possible
-            try:
-                from openai import OpenAI
-
-                self.openai_client = OpenAI(api_key=get_secret("OPENAI_API_KEY") or None)
-            except Exception as e:
-                logger.warning(f"Could not initialize OpenAI client: {str(e)}")
-
             logger.info(f"Initializing Neo4j connection to {NEO4J_URI}")
 
             # Initialize LangChain Neo4j Graph
@@ -294,146 +284,6 @@ class KubernetesGraphTools:
         except Exception as e:
             logger.error(f"Error querying Kubernetes status: {str(e)}")
             return {"error": str(e)}
-
-    def generate_cypher_from_question(
-        self, question: str, model: str = "gpt-3.5-turbo"
-    ) -> Dict[str, Any]:
-        """Generate a Cypher query from a natural language question and execute it"""
-        logger.info(f"Generating Cypher for question: {question}")
-
-        # Check if we have an LLM-based implementation to generate Cypher
-        if self.openai_client:
-            # Use OpenAI to generate Cypher
-            try:
-                response = self.openai_client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": "You are a helpful assistant that generates Cypher queries for Neo4j from natural language questions. The Neo4j database contains information about Kubernetes resources. Focus on creating accurate, efficient queries. The schema includes nodes like KubernetesCluster, KubernetesNamespace, KubernetesPod, KubernetesContainer, KubernetesService, KubernetesSecret with relationships such as HAS_NAMESPACE, HAS_POD, HAS_SERVICE, HAS_SECRET, HAS_CONTAINER, SERVES_POD.",
-                        },
-                        {
-                            "role": "user",
-                            "content": f"Generate a Cypher query to answer this question about Kubernetes resources: '{question}'. Return ONLY the Cypher query, no explanations.",
-                        },
-                    ],
-                    temperature=0.1,
-                )
-
-                cypher = response.choices[0].message.content.strip()
-
-                # Add additional pod search patterns if we're looking for service information
-                if "payments-service" in question.lower() and "pod" in question.lower():
-                    # Also try to match pods with the service name in their name
-                    additional_query = """
-                    // Also try to find pods that contain the service name in their name
-                    MATCH (p:KubernetesPod)
-                    WHERE p.name CONTAINS 'payments-service'
-                    RETURN p;
-                    """
-                    cypher = cypher + "\n\n" + additional_query
-
-                # Check for relationship-focused questions
-                if (
-                    "relationship" in question.lower()
-                    and "payments-service" in question.lower()
-                ):
-                    # Add alternative relationship patterns
-                    additional_relationship_query = """
-                    // Check for pods related to the service by name pattern
-                    MATCH (ns:KubernetesNamespace)-[:HAS_POD]->(pod:KubernetesPod)
-                    WHERE pod.name CONTAINS 'payments-service'
-                    RETURN ns, pod, 'HAS_POD' as relationship;
-                    """
-                    cypher = cypher + "\n\n" + additional_relationship_query
-
-                # Execute the generated Cypher query
-                logger.info(f"Executing generated Cypher: {cypher}")
-
-                result = None
-                try:
-                    with self.driver.session() as session:
-                        result = session.run(cypher).data()
-                except Exception as e:
-                    return {"question": question, "cypher": cypher, "error": str(e)}
-
-                return {"question": question, "cypher": cypher, "result": result}
-
-            except Exception as e:
-                logger.error(f"Error generating Cypher: {str(e)}")
-                return {"question": question, "cypher": "", "error": str(e)}
-        else:
-            # Simple rule-based fallback implementation
-            if "status" in question.lower() and "service" in question.lower():
-                # Extract service name
-                service_name = "unknown-service"
-                if "payments-service" in question.lower():
-                    service_name = "payments-service"
-
-                cypher = f"""MATCH (service:KubernetesService {{name: "{service_name}"}})-[:SERVES_POD]->(pod:KubernetesPod)
-RETURN pod.status_phase"""
-
-                # Add additional pod search pattern
-                additional_query = f"""
-                // Also try to find pods that contain the service name in their name
-                MATCH (p:KubernetesPod)
-                WHERE p.name CONTAINS '{service_name}'
-                RETURN p.name, p.status_phase;
-                """
-                cypher = cypher + "\n\n" + additional_query
-
-            elif "pod" in question.lower() and "service" in question.lower():
-                # Extract service name
-                service_name = "unknown-service"
-                if "payments-service" in question.lower():
-                    service_name = "payments-service"
-
-                cypher = f"""MATCH (s:KubernetesService {{name: "{service_name}"}})-[:SERVES_POD]->(p:KubernetesPod)
-RETURN p;"""
-
-                # Add additional pod search pattern
-                additional_query = f"""
-                // Also try to find pods that contain the service name in their name
-                MATCH (p:KubernetesPod)
-                WHERE p.name CONTAINS '{service_name}'
-                RETURN p;
-                """
-                cypher = cypher + "\n\n" + additional_query
-
-            elif "relationship" in question.lower() and "service" in question.lower():
-                # Extract service name
-                service_name = "unknown-service"
-                if "payments-service" in question.lower():
-                    service_name = "payments-service"
-
-                cypher = f"""MATCH (n:KubernetesNamespace)-[r:HAS_SERVICE]->(s:KubernetesService {{name: "{service_name}"}})
-MATCH (n)-[:HAS_POD]->(p:KubernetesPod)
-MATCH (p)-[:HAS_CONTAINER]->(c:KubernetesContainer)
-RETURN r, p, c;"""
-
-                # Add additional relationship pattern
-                additional_query = f"""
-                // Also check for pods related to the service by name pattern
-                MATCH (ns:KubernetesNamespace)-[:HAS_POD]->(pod:KubernetesPod)
-                WHERE pod.name CONTAINS '{service_name}'
-                RETURN ns, pod, 'HAS_POD' as relationship;
-                """
-                cypher = cypher + "\n\n" + additional_query
-
-            else:
-                cypher = "MATCH (n) RETURN n LIMIT 10"
-
-            # Execute the generated Cypher query
-            logger.info(f"Executing generated Cypher: {cypher}")
-
-            result = None
-            try:
-                with self.driver.session() as session:
-                    result = session.run(cypher).data()
-            except Exception as e:
-                return {"question": question, "cypher": cypher, "error": str(e)}
-
-            return {"question": question, "cypher": cypher, "result": result}
 
     def get_schema(self) -> str:
         """
