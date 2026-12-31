@@ -2,7 +2,9 @@
 
 import base64
 import json
+import logging
 import os
+import re
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -12,9 +14,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ...core.outbound_guard import BlockedTargetError, ResponseRefusedError, guarded_fetch
 from ...core.security import get_token_pepper, hash_token
 from ...db.models import SSOConfig, TeamToken
 from ...db.session import get_db
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/auth/sso", tags=["sso"])
 
@@ -31,6 +36,25 @@ class TokenExchangeResponse(BaseModel):
     name: Optional[str] = None
     role: str  # admin or team
     org_id: str
+
+
+async def _idp_request(provider_type: str, method: str, url: str, **kwargs) -> httpx.Response:
+    if provider_type in ("google", "azure"):  # fixed hosts, which may need an egress proxy
+        async with httpx.AsyncClient(timeout=30) as client:
+            return await client.request(method, url, **kwargs)
+    return await guarded_fetch(method, url, timeout=30, **kwargs)
+
+
+def _idp_error(response: httpx.Response) -> str:
+    """The status and OAuth error code. The rest of the answer only goes to the log."""
+    logger.warning("Identity provider: HTTP %s %.500r", response.status_code, response.text)
+    try:
+        code = response.json().get("error")
+    except (ValueError, AttributeError):
+        code = None
+    if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,64}", code):
+        return f"HTTP {response.status_code} ({code})"
+    return f"HTTP {response.status_code}"
 
 
 def _sso_client_secret() -> str:
@@ -204,49 +228,58 @@ async def exchange_auth_code(
         userinfo_url = f"{issuer}/userinfo"
 
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            # Exchange code for tokens
-            token_resp = await client.post(
-                token_url,
-                data={
-                    "grant_type": "authorization_code",
-                    "code": body.code,
-                    "redirect_uri": body.redirect_uri,
-                    "client_id": config.client_id,
-                    "client_secret": client_secret,
-                },
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
+        # Exchange code for tokens
+        token_resp = await _idp_request(
+            config.provider_type,
+            "POST",
+            token_url,
+            data={
+                "grant_type": "authorization_code",
+                "code": body.code,
+                "redirect_uri": body.redirect_uri,
+                "client_id": config.client_id,
+                "client_secret": client_secret,
+            },
+        )
+
+        if token_resp.status_code != 200:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Token exchange failed: {_idp_error(token_resp)}",
             )
 
-            if token_resp.status_code != 200:
-                error_detail = token_resp.text
-                raise HTTPException(
-                    status_code=400, detail=f"Token exchange failed: {error_detail}"
-                )
+        tokens = token_resp.json()
+        access_token = tokens.get("access_token")
+        id_token = tokens.get("id_token")
 
-            tokens = token_resp.json()
-            access_token = tokens.get("access_token")
-            id_token = tokens.get("id_token")
+        if not access_token:
+            raise HTTPException(status_code=400, detail="No access token received")
 
-            if not access_token:
-                raise HTTPException(status_code=400, detail="No access token received")
+        # Fetch the user profile
+        userinfo_resp = await _idp_request(  # pragma: allowlist secret
+            config.provider_type,
+            "GET",
+            userinfo_url,  # pragma: allowlist secret
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
 
-            # Get user info
-            userinfo_resp = await client.get(
-                userinfo_url,
-                headers={"Authorization": f"Bearer {access_token}"},
+        if userinfo_resp.status_code != 200:  # pragma: allowlist secret
+            raise HTTPException(
+                status_code=400,
+                detail=f"Failed to get user info: {_idp_error(userinfo_resp)}",  # pragma: allowlist secret
             )
 
-            if userinfo_resp.status_code != 200:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Failed to get user info: {userinfo_resp.text}",
-                )
+        userinfo = userinfo_resp.json()  # pragma: allowlist secret
 
-            userinfo = userinfo_resp.json()
-
+    except (BlockedTargetError, ResponseRefusedError) as e:
+        raise HTTPException(status_code=400, detail=f"Identity provider: {e}")
     except httpx.RequestError as e:
-        raise HTTPException(status_code=500, detail=f"OAuth request failed: {str(e)}")
+        logger.warning("SSO request to the identity provider failed: %r", e)
+        raise HTTPException(status_code=500, detail="Could not reach the identity provider")
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="The identity provider's response is not valid"
+        )
 
     # Extract user details. Prefer Graph userinfo, then ID-token claims.
     email_claim = config.email_claim or "email"

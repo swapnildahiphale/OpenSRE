@@ -28,8 +28,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Callable, Dict, List, Optional
 
-import httpx
-from attachment_urls import validate_download_url
+from attachment_urls import refusal_reason, start_download, validate_download_url
 from auth import generate_sandbox_jwt
 from dotenv import load_dotenv
 from events import error_event
@@ -414,43 +413,26 @@ async def proxy_file_download(token: str):
     async def stream_file():
         """Stream file from source to sandbox."""
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(300.0), follow_redirects=False
-            ) as client:
-                async with client.stream(
-                    "GET", download_url, headers={"Authorization": auth_header}
-                ) as response:
-                    if response.status_code != 200:
-                        raise HTTPException(
-                            status_code=response.status_code,
-                            detail=f"Failed to download from source: {response.status_code}",
-                        )
-
-                    bytes_streamed = 0
-                    async for chunk in response.aiter_bytes(
-                        chunk_size=65536
-                    ):  # 64KB chunks
-                        bytes_streamed += len(chunk)
-                        yield chunk
-
-                    print(
-                        f"✅ [PROXY] Completed streaming {filename}: {bytes_streamed} bytes"
-                    )
-
-        except httpx.TimeoutException:
-            raise HTTPException(
-                status_code=504, detail="Timeout downloading file from source"
-            )
+            bytes_streamed = 0
+            async for chunk in chunks:
+                bytes_streamed += len(chunk)
+                yield chunk
+            print(f"✅ [PROXY] Completed streaming {filename}: {bytes_streamed} bytes")
         except Exception as e:
+            # The response has started, so breaking it off is what reports the failure.
             print(f"❌ [PROXY] Error streaming {filename}: {e}")
-            raise HTTPException(
-                status_code=500, detail=f"Error downloading file: {str(e)}"
-            )
+            raise
 
     # Delete token after starting download (single-use)
     # Note: We delete before streaming completes to prevent replay attacks
     # If download fails, user needs to re-request the file
     del _file_download_tokens[token]
+
+    try:
+        chunks = await start_download(download_url, auth_header)
+    except Exception as e:
+        print(f"❌ [PROXY] Refused or failed {filename}: {e}")
+        raise HTTPException(status_code=502, detail=refusal_reason(e))
 
     # Sanitize filename: strip path components, remove dangerous characters
     safe_filename = os.path.basename(filename)

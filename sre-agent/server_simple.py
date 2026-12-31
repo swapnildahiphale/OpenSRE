@@ -32,7 +32,12 @@ import httpx
 import investigation_lifecycle as _il
 import session_api
 import simple_mode_auth as sma
-from attachment_urls import validate_download_url
+from attachment_urls import (
+    download_attachment,
+    refusal_reason,
+    start_download,
+    validate_download_url,
+)
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -919,20 +924,20 @@ async def proxy_file(token: str, request: Request):
     info = _file_download_tokens[token]
     del _file_download_tokens[token]  # Single-use token
 
+    try:
+        chunks = await start_download(info["download_url"], info["auth_header"])  # pragma: allowlist secret
+    except Exception as e:
+        logger.error(f"Failed to proxy file: {e}")
+        raise HTTPException(502, refusal_reason(e))
+
     async def stream_file():
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
-                async with client.stream(
-                    "GET",
-                    info["download_url"],
-                    headers={"Authorization": info["auth_header"]},
-                ) as response:
-                    response.raise_for_status()
-                    async for chunk in response.aiter_bytes():
-                        yield chunk
+            async for chunk in chunks:
+                yield chunk
         except Exception as e:
+            # The response has started, so breaking it off is what reports the failure.
             logger.error(f"Failed to proxy file: {e}")
-            raise HTTPException(500, f"Failed to download file: {e}")
+            raise
 
     return StreamingResponse(
         stream_file(),
@@ -1324,7 +1329,7 @@ async def agent_background_task(
         logger.info(f"[BG] Background task ended for thread {thread_id}")
 
 
-def _download_file_attachments(file_downloads: list, workspace: Path) -> None:
+async def _download_file_attachments(file_downloads: list, workspace: Path) -> None:
     """
     Download file attachments directly using stored token info.
 
@@ -1357,25 +1362,21 @@ def _download_file_attachments(file_downloads: list, workspace: Path) -> None:
             logger.info(
                 f"Downloading {safe_filename} ({download.get('size', '?')} bytes) from Slack..."
             )
-            with httpx.Client(timeout=httpx.Timeout(300.0)) as client:
-                with client.stream(
-                    "GET",
-                    token_info["download_url"],
-                    headers={"Authorization": token_info["auth_header"]},
-                ) as response:
-                    response.raise_for_status()
-                    with open(file_path, "wb") as f:
-                        for chunk in response.iter_bytes(chunk_size=65536):
-                            f.write(chunk)
+            with open(file_path, "wb") as f:
+                async for chunk in download_attachment(
+                    token_info["download_url"], token_info["auth_header"]  # pragma: allowlist secret
+                ):
+                    f.write(chunk)
 
             logger.info(f"Saved: {file_path}")
         except Exception as e:
             logger.error(f"Failed to download {safe_filename}: {e}")
+            file_path.unlink(missing_ok=True)  # pragma: allowlist secret
             # Write error file so agent knows what happened
             error_path = attachments_dir / f"{file_path.name}.error"
             error_path.write_text(
                 f"Download failed for: {safe_filename}\n"
-                f"Error: {e}\n"
+                f"Error: {refusal_reason(e)}\n"
                 f"\nThe file could not be downloaded from Slack. "
                 f"Please ask the user to re-upload or share the content directly.\n"
             )
@@ -1401,10 +1402,8 @@ async def create_investigation_stream(
 
         # Download file attachments directly (no sandbox, so download in-process)
         if file_downloads:
-            await asyncio.to_thread(
-                _download_file_attachments,
-                file_downloads,
-                workspace_path(*_thread_tenancy(thread_id), thread_id),
+            await _download_file_attachments(
+                file_downloads, workspace_path(*_thread_tenancy(thread_id), thread_id)
             )
 
         # Send message to background task

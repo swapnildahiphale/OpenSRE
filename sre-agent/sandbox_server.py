@@ -456,6 +456,7 @@ def _download_files_from_proxy(
         except Exception as e:
             error_msg = str(e)
             print(f"⚠️ [SANDBOX] Failed to download {download.filename}: {error_msg}")
+            file_path.unlink(missing_ok=True)  # pragma: allowlist secret
             # Clean up progress file
             if progress_path.exists():
                 try:

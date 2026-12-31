@@ -7,18 +7,23 @@ Enterprise security features:
 - Integration status
 """
 
+import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, defer
 
+from ...core.outbound_guard import BlockedTargetError, ResponseRefusedError, guarded_fetch
 from ...crypto import DecryptionError
 from ...db.models import Integration, SecurityPolicy, TokenAudit, TokenPermission
 from ...db.session import get_db
 from .admin import check_org_access, require_admin
 from .sso import _sso_client_secret
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/admin/orgs/{org_id}", tags=["security"])
 
@@ -351,6 +356,18 @@ async def update_integration(
     return _integration_response(saved)
 
 
+def _test_failure(error: Exception) -> str:
+    """Why a connection test failed, without what the other side sent."""
+    if isinstance(error, (BlockedTargetError, ResponseRefusedError)):
+        return str(error)
+    logger.warning("Connection test failed", exc_info=error)  # pragma: allowlist secret
+    if isinstance(error, httpx.TimeoutException):
+        return "Connection timed out"
+    if isinstance(error, httpx.RequestError):
+        return "Connection error"
+    return "Unexpected response"
+
+
 class IntegrationTestRequest(BaseModel):
     config: Dict[str, Any] = Field(default_factory=dict)
 
@@ -373,7 +390,6 @@ async def test_integration(
 ):
     """Test an integration connection."""
     check_org_access(admin, org_id)
-    import httpx
 
     config = body.config
 
@@ -480,28 +496,27 @@ async def test_integration(
                     success=False, message="API key and App key are required"
                 )
 
-            async with httpx.AsyncClient() as client:
-                res = await client.get(
-                    f"https://api.{site}/api/v1/validate",
-                    headers={
-                        "DD-API-KEY": api_key,
-                        "DD-APPLICATION-KEY": app_key,
-                    },
-                    timeout=10,
+            res = await guarded_fetch(
+                "GET",
+                f"https://api.{site}/api/v1/validate",
+                headers={
+                    "DD-API-KEY": api_key,
+                    "DD-APPLICATION-KEY": app_key,
+                },
+            )
+            if res.status_code == 200:
+                return IntegrationTestResponse(
+                    success=True,  # pragma: allowlist secret
+                    message="Datadog connection verified",
                 )
-                if res.status_code == 200:
-                    return IntegrationTestResponse(
-                        success=True,
-                        message="Datadog connection verified",
-                    )
-                elif res.status_code == 403:
-                    return IntegrationTestResponse(
-                        success=False, message="Invalid API or App key"
-                    )
-                else:
-                    return IntegrationTestResponse(
-                        success=False, message=f"API error: {res.status_code}"
-                    )
+            elif res.status_code == 403:
+                return IntegrationTestResponse(
+                    success=False, message="Invalid API or App key"
+                )
+            else:
+                return IntegrationTestResponse(
+                    success=False, message=f"API error: {res.status_code}"
+                )
 
         elif integration_id == "kubernetes":
             # For Kubernetes, we just validate the config format
@@ -528,14 +543,8 @@ async def test_integration(
                 message=f"Unknown integration: {integration_id}",
             )
 
-    except httpx.TimeoutException:
-        return IntegrationTestResponse(success=False, message="Connection timed out")
-    except httpx.RequestError as e:
-        return IntegrationTestResponse(
-            success=False, message=f"Connection error: {str(e)}"
-        )
     except Exception as e:
-        return IntegrationTestResponse(success=False, message=f"Error: {str(e)}")
+        return IntegrationTestResponse(success=False, message=_test_failure(e))
 
 
 # =============================================================================
@@ -845,7 +854,6 @@ class SSOTestRequest(BaseModel):
 class SSOTestResponse(BaseModel):
     success: bool
     message: str
-    metadata: Optional[Dict[str, Any]] = None
 
 
 @router.get("/sso-config", response_model=SSOConfigResponse)
@@ -941,8 +949,6 @@ async def test_sso_config(
 ):
     """Test SSO configuration by fetching OIDC discovery document."""
     check_org_access(admin, org_id)
-    import httpx
-
     from ...db.models import SSOConfig
 
     # Get current config
@@ -958,34 +964,22 @@ async def test_sso_config(
         # Fetch OIDC discovery document
         discovery_url = issuer.rstrip("/") + "/.well-known/openid-configuration"
 
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(discovery_url)
+        resp = await guarded_fetch("GET", discovery_url)
+        if resp.status_code != 200:
+            return SSOTestResponse(
+                success=False,
+                message=f"Failed to fetch OIDC discovery: HTTP {resp.status_code}",
+            )
+        # The document stays here: the caller only learns whether it is usable.
+        data = resp.json()
+        if not isinstance(data, dict) or not data.get("authorization_endpoint"):
+            return SSOTestResponse(
+                success=False, message="The issuer did not return an OIDC discovery document"
+            )
+        return SSOTestResponse(success=True, message=f"Successfully connected to {issuer}")  # pragma: allowlist secret
 
-            if resp.status_code == 200:
-                data = resp.json()
-                return SSOTestResponse(
-                    success=True,
-                    message=f"Successfully connected to {data.get('issuer', issuer)}",
-                    metadata={
-                        "issuer": data.get("issuer"),
-                        "authorization_endpoint": data.get("authorization_endpoint"),
-                        "token_endpoint": data.get("token_endpoint"),
-                        "userinfo_endpoint": data.get("userinfo_endpoint"),
-                        "scopes_supported": data.get("scopes_supported", [])[:5],
-                    },
-                )
-            else:
-                return SSOTestResponse(
-                    success=False,
-                    message=f"Failed to fetch OIDC discovery: HTTP {resp.status_code}",
-                )
-
-    except httpx.TimeoutException:
-        return SSOTestResponse(success=False, message="Connection timed out")
-    except httpx.RequestError as e:
-        return SSOTestResponse(success=False, message=f"Connection error: {str(e)}")
     except Exception as e:
-        return SSOTestResponse(success=False, message=f"Error: {str(e)}")
+        return SSOTestResponse(success=False, message=_test_failure(e))
 
 
 # Public endpoint for SSO discovery (no auth required)
