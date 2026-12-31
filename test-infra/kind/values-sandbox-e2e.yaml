@@ -1,0 +1,74 @@
+# Kind in-cluster sandbox E2E — agent (server.py) + sandbox-router only.
+namespace: opensre
+createNamespace: false
+
+global:
+  imagePullPolicy: IfNotPresent
+  configService:
+    url: http://opensre-config-service.opensre:8080
+
+ingress:
+  enabled: false
+
+externalSecrets:
+  enabled: false
+  contract:
+    jwtSecret:
+      enabled: false
+
+postgresql:
+  enabled: false
+
+neo4j:  # pragma: allowlist secret
+  enabled: false
+
+services:
+  configService:
+    enabled: false
+  webUi:
+    enabled: false
+  orchestrator:
+    enabled: false
+  slackBot:
+    enabled: false
+  teamsBot:
+    enabled: false
+  k8sGateway:
+    enabled: true  # pragma: allowlist secret
+    image: opensre/k8s-gateway-stub:dev
+    replicas: 1
+    pdb:
+      enabled: false
+  credentialResolver:
+    enabled: false
+
+  sandboxRouter:
+    enabled: true  # pragma: allowlist secret
+    image: opensre/sandbox-router:kind
+    replicas: 1
+    networkPolicy:
+      enabled: true  # pragma: allowlist secret
+
+  sandboxCleanup:
+    enabled: false
+
+  agent:
+    enabled: true  # pragma: allowlist secret
+    replicas: 1
+    image: opensre-agent:kind
+    command: ["python", "/app/server.py"]
+    livenessProbe:
+      enabled: false
+    pdb:
+      enabled: false
+    sandbox:
+      enabled: true  # pragma: allowlist secret
+      namespace: opensre
+    extraEnv:
+      - name: DISABLE_GVISOR
+        value: "true"  # pragma: allowlist secret
+      # Kind: ClusterIP routing can fail; use the headless service instead.
+      - name: SANDBOX_ROUTER_BASE_URL
+        value: "http://sandbox-router-headless.opensre.svc.cluster.local:8080"  # pragma: allowlist secret
+    cleanup:
+      enabled: false

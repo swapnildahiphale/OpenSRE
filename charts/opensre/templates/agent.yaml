@@ -37,17 +37,30 @@ metadata:
 ---
 {{- end }}
 {{- if .Values.services.agent.sandbox.enabled }}
+{{- $sandboxNs := .Values.services.agent.sandbox.namespace | default .Values.namespace }}{{- /* pragma: allowlist secret */}}
 # RBAC for sandbox management (required when sandbox mode is enabled)
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: opensre-agent-sandbox-manager
-  namespace: {{ .Values.namespace }}
+  namespace: {{ $sandboxNs }}
 rules:
-  # Sandbox CRD management
+  # Sandbox CRD management (patch extends the TTL on follow-ups)
   - apiGroups: ["agents.x-k8s.io"]
     resources: ["sandboxes"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  {{- if .Values.services.agent.warmPool.enabled }}
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxwarmpools"]
+    verbs: ["get"]
+  # Marks claimed pods as do-not-disrupt
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["patch"]
+  {{- end }}
   # Pod observation (for sandbox status)
   - apiGroups: [""]
     resources: ["pods", "services"]
@@ -55,16 +68,17 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
-  # ConfigMap for per-sandbox Envoy config
+  # Per-sandbox credentials. The agent never reads them back, and Kubernetes
+  # deletes them with the Sandbox that owns them.
   - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "create", "update", "delete"]
+    resources: ["secrets"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: opensre-agent-sandbox-manager
-  namespace: {{ .Values.namespace }}
+  namespace: {{ $sandboxNs }}
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.services.agent.serviceAccount.name | quote }}
@@ -178,6 +192,8 @@ spec:
             # Sandbox Mode Configuration
             # =================================================================
             {{- if .Values.services.agent.sandbox.enabled }}
+            # Key for per-sandbox credentials; the agent never passes it to a sandbox
+{{- include "opensre.sandboxTokenSecretEnv" . | nindent 12 }}
             # Sandbox image (same image, runs in sandbox server mode)
             - name: SANDBOX_IMAGE
               value: {{ .Values.services.agent.sandbox.image | default .Values.services.agent.image | quote }}
@@ -196,6 +212,9 @@ spec:
             # Credential resolver namespace (for Envoy ext_authz)
             - name: CREDENTIAL_RESOLVER_NAMESPACE
               value: {{ .Values.namespace | quote }}
+            # Config service URL as seen from the sandbox namespace
+            - name: SANDBOX_CONFIG_SERVICE_URL
+              value: {{ printf "http://opensre-config-service.%s.svc.cluster.local:8080" .Values.namespace | quote }}  # pragma: allowlist secret
             # Router namespace (for sandbox-router service)
             - name: ROUTER_NAMESPACE
               value: {{ .Values.namespace | quote }}

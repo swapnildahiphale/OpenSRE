@@ -139,7 +139,12 @@ Use this checklist before exposing any OpenSRE deployment beyond a personal lapt
 ### Authentication & network controls
 
 - [ ] **`INTERNAL_SERVICE_SECRET`** set on config-service and every caller of `/api/v1/internal/*` (`X-Internal-Service` header). Generate with `openssl rand -hex 32`.
-- [ ] **`INVESTIGATE_AUTH_TOKEN`** set on sre-agent and callers of `/investigate` (orchestrator, slack-bot, teams-bot). Must match the agent value.
+- [ ] **`INVESTIGATE_AUTH_TOKEN`** set on sre-agent and callers of `/investigate` (orchestrator, slack-bot, teams-bot). Must match the agent value. In sandbox mode the agent and router refuse to start with fewer than 32 characters.
+- [ ] Sandbox mode only: **`SANDBOX_TOKEN_SECRET`** set on sre-agent and sandbox-router, 32+ characters and different from `INVESTIGATE_AUTH_TOKEN`. Neither value may be added to a sandbox pod; each sandbox gets its own derived credential.
+- [ ] Sandbox mode only: a NetworkPolicy controller enforces the sandbox ingress policies, and `services.agent.sandbox.directK8s` stays `false`. When it is on, sandboxes get a Kubernetes token: give it no access to the sandbox namespace. Reading `secrets` there exposes every sandbox's JWT, team token and credentials (and the warm pool's `SANDBOX_TOKEN_SECRET`), and `pods/exec` or creating pods is equivalent.
+- [ ] Sandbox mode only: the sandbox namespace holds one Secret per direct sandbox (label `component=sandbox-credentials`). Limit who can read Secrets there, and enable encryption at rest for them. Run agent-sandbox v0.1.1 or a later supported version: v0.1.0 leaves these Secrets behind when a sandbox expires.
+- [ ] `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV` is unset everywhere outside developer workstations. <!-- pragma: allowlist secret -->
+- [ ] Sandbox mode with k8s-gateway: sandboxes never get `INTERNAL_SERVICE_SECRET`. They reach the gateway through sandbox-router with a token limited to their own org for 24 hours; deleting the sandbox does not revoke it. The gateway itself must check `X-Internal-Service` and that the `cluster_id` belongs to the org.
 - [ ] Internal credential reads include **`X-Org-Id`** matching the target org.
 - [ ] Admin token rotated from the auto-generated default before first exposure.
 - [ ] Agent port (8001/8000) not published to `0.0.0.0`; all traffic enters via the proxy.

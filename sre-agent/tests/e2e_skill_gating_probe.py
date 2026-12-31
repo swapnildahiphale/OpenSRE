@@ -2,6 +2,7 @@
 """E2E probe: stream /investigate SSE and report memory + KG skill signals."""
 
 import json
+import os
 import sys
 import time
 import uuid
@@ -23,7 +24,10 @@ def run_investigation(prompt: str, thread_id: str | None = None) -> dict:
     req = request.Request(
         API,
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {os.environ['INVESTIGATE_AUTH_TOKEN']}",
+        },
         method="POST",
     )
     tool_starts: list[dict] = []

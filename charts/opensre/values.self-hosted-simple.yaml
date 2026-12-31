@@ -88,6 +88,8 @@ services:
 
   sandboxRouter:
     enabled: false
+    networkPolicy:
+      enabled: false
 
   sandboxCleanup:
     enabled: false

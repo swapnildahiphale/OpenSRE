@@ -12,6 +12,11 @@
 # 3. Claim binds to warm pod instantly (<1 second)
 # 4. Server calls /claim endpoint with JWT and tenant context
 # 5. Sandbox is ready for use
+#
+# IMPORTANT: set IMAGE_PLACEHOLDER to the image the agent runs (SANDBOX_IMAGE). It must
+# contain sandbox_tokens.py; v1.2.8 and older do not, and their init container exits 2.
+#   sed 's|IMAGE_PLACEHOLDER|<registry>/opensre-sre-agent:<tag>|' \
+#     sandbox-template-warmpool.yaml | kubectl apply -f -
 apiVersion: extensions.agents.x-k8s.io/v1alpha1
 kind: SandboxTemplate
 metadata:
@@ -20,26 +25,72 @@ metadata:
   labels:
     app: opensre
     component: warmpool-template
+    # agent-sandbox v0.1.0 copies these labels, not podTemplate's, to pool pods,
+    # so the NetworkPolicy label is needed in both places.
+    opensre.in/isolation: sandbox
 spec:
   podTemplate:
     metadata:
       labels:
         app: opensre-agent
         component: warmpool
+        opensre.in/isolation: sandbox
         warmpool: "true"
     spec:
       # gVisor provides kernel-level isolation
       runtimeClassName: gvisor
 
+      automountServiceAccountToken: false
+
+      # Derives this pod's single-use claim token. Only this container sees
+      # SANDBOX_TOKEN_SECRET; it exits before any investigation code runs.
+      initContainers:
+      - name: claim-token
+        image: IMAGE_PLACEHOLDER
+        imagePullPolicy: Always
+        command: ["python", "sandbox_tokens.py", "/run/opensre/claim-token"]
+        env:
+        - name: SANDBOX_TOKEN_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: opensre-jwt-secret
+              key: SANDBOX_TOKEN_SECRET
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        volumeMounts:
+        - name: claim-token
+          mountPath: /run/opensre
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true  # pragma: allowlist secret
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+
       containers:
       # Main agent container
       - name: agent
-        image: swapnildahiphale/opensre-sre-agent:v1.2.8
+        image: IMAGE_PLACEHOLDER
         imagePullPolicy: Always
+        # The image CMD starts the agent API, not the sandbox server
+        command: ["python", "sandbox_server.py"]
         ports:
         - containerPort: 8888
           name: sandbox
         env:
+        - name: SANDBOX_CLAIM_TOKEN_FILE
+          value: /run/opensre/claim-token
+        # Without it, the team config lookup fails and so does every investigation.
+        # Use the config-service of the release namespace.
+        - name: CONFIG_SERVICE_URL
+          value: "http://opensre-config-service.opensre-prod.svc.cluster.local:8080"  # pragma: allowlist secret
         # Placeholder values - set at claim time via /claim endpoint
         - name: OPENSRE_TENANT_ID
           value: "unclaimed"
@@ -78,6 +129,9 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         volumeMounts:
+        - name: claim-token
+          mountPath: /run/opensre
+          readOnly: true  # pragma: allowlist secret
         # Shared volume for JWT injection (Envoy reads, /claim writes)
         - name: jwt-volume
           mountPath: /tmp
@@ -138,3 +192,6 @@ spec:
       # Agent /claim endpoint writes JWT, Envoy Lua filter reads it
       - name: jwt-volume
         emptyDir: {}
+      - name: claim-token
+        emptyDir:
+          medium: Memory

@@ -23,10 +23,18 @@ import httpx
 
 
 def _gateway_internal_headers(*, content_type: bool = False) -> dict[str, str]:  # pragma: allowlist secret
+    # In a sandbox, sandbox-router checks this org-scoped token and adds the
+    # internal secret itself. Without a sandbox the gateway is called directly.
+    token = os.environ.get("K8S_GATEWAY_TOKEN", "").strip()
     secret = os.environ.get("INTERNAL_SERVICE_SECRET", "").strip()
-    if not secret:
-        raise RuntimeError("INTERNAL_SERVICE_SECRET is not configured")
-    headers = {"X-Internal-Service": secret}
+    if token:
+        headers = {"Authorization": f"Bearer {token}"}
+    elif secret:
+        headers = {"X-Internal-Service": secret}
+    else:
+        raise RuntimeError(
+            "Neither K8S_GATEWAY_TOKEN (sandbox) nor INTERNAL_SERVICE_SECRET is configured"
+        )
     if content_type:
         headers["Content-Type"] = "application/json"
     return headers

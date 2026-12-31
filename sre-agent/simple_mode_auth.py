@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import secrets
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ from typing import Deque, Dict, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException, Request
+from service_auth import tokens_match
 
 _INVESTIGATE_RATE_PER_MIN = 30
 _MEMORY_SEARCH_RATE_PER_MIN = 60
@@ -82,7 +82,7 @@ def authenticate_request(
     if not token:
         raise HTTPException(status_code=401, detail="Missing Authorization header")
 
-    if secrets.compare_digest(token, service_token):
+    if tokens_match(token, service_token):
         org_id = (fallback_org_id or "").strip()
         team_node_id = (fallback_team_id or "").strip()
         if not org_id or not team_node_id:

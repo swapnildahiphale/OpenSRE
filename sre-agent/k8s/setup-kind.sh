@@ -38,7 +38,8 @@ kubectl config use-context kind-opensre
 
 # Install agent-sandbox CRDs and controller
 echo "📦 Installing agent-sandbox..."
-export VERSION="v0.1.0"
+# v0.1.0 ignores shutdownPolicy; v0.4.6 breaks the warm pool. See charts/opensre/README.md
+export VERSION="v0.1.1"
 
 # Install core Sandbox CRD
 kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${VERSION}/manifest.yaml

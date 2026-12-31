@@ -63,7 +63,7 @@ RUN uv pip install --system --no-cache-dir .
 
 # Copy all application source
 COPY agent.py server.py server_simple.py internal_http.py simple_mode_auth.py config.py events.py auth.py \
-     report.py sandbox_manager.py sandbox_server.py message_queue.py \
+     report.py sandbox_manager.py sandbox_server.py service_auth.py sandbox_tokens.py message_queue.py \
      investigation_lifecycle.py team_context.py tool_output_sanitize.py ./
 COPY memory/ memory/
 COPY tools/ tools/

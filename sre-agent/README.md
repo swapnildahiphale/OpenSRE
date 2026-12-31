@@ -127,7 +127,7 @@ Returns SSE stream of agent output.
 
 ## Architecture
 
-### Local Development
+### Local Development (simple mode)
 ```
 Request → server_simple.py:8001 → agent.py (Claude Agent SDK) → Stream Results
                                         ↓
@@ -136,6 +136,48 @@ Request → server_simple.py:8001 → agent.py (Claude Agent SDK) → Stream Res
 ```
 
 The agent runs in-process via the Claude Agent SDK (`claude-agent-sdk`). LLM calls go directly to Anthropic — no LiteLLM proxy, no OpenRouter required.
+
+### Sandbox mode (Kubernetes)
+
+When `server.py` runs with sandbox isolation, investigations execute inside
+ephemeral pods, reached only through the **sandbox router**. The agent and router
+share two secrets that no sandbox ever receives:
+
+| Secret | Used for |
+|--------|----------|
+| `INVESTIGATE_AUTH_TOKEN` | Callers → agent, and agent → router (32+ characters) |
+| `SANDBOX_TOKEN_SECRET` | Deriving a separate credential for each sandbox (32+ characters) |
+
+```mermaid
+sequenceDiagram
+    participant A as server.py
+    participant R as sandbox-router
+    participant S as sandbox_server.py :8888
+    A->>R: Bearer INVESTIGATE_AUTH_TOKEN, X-Sandbox-ID, X-Sandbox-UID
+    Note over R: check token, drop it, derive HMAC(namespace/sandbox/uid)
+    R->>S: Bearer per-sandbox token
+```
+
+A sandbox's own token opens that sandbox only. The router, the agent API and every
+other sandbox reject it with **403**. Its Envoy sidecar listens on loopback only.
+
+Remote-cluster commands go through the router too, with a second token limited to the
+sandbox's org. The warm pool has extra requirements, including a newer image than
+`v1.2.8`: see "Warm pool" in `charts/opensre/README.md`.
+
+See `sandbox-router/README.md`, `k8s/sandbox-networkpolicy.yaml`, and
+`charts/opensre` values under `services.sandboxRouter`. For local router
+hacking, set `ROUTER_LOCAL_PORT` so `SandboxManager` talks to a port-forwarded
+router.
+
+**When configuration is missing:**
+
+- If `INVESTIGATE_AUTH_TOKEN` or `SANDBOX_TOKEN_SECRET` has fewer than 32 characters, both exit at startup.
+- Without `SANDBOX_TOKEN_SECRET`, the agent (`server.py`) and router exit at startup.
+- Without `INVESTIGATE_AUTH_TOKEN`, the router exits at startup and the agent API returns **503**.
+- `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV=1` lets the router start without <!-- pragma: allowlist secret -->
+  `INVESTIGATE_AUTH_TOKEN` and then **accepts every request unauthenticated**. It has
+  no effect on the agent API or on sandboxes. Never set it outside a workstation.
 
 ## Integrations
 
@@ -200,6 +242,7 @@ Key files:
 
 - **`INTERNAL_SERVICE_SECRET`** — required for config-service `/api/v1/internal/*` calls from `server_simple.py` (sent as `X-Internal-Service`). Unset secrets log an error at startup and calls raise at runtime.
 - **`INVESTIGATE_AUTH_TOKEN`** — required for `/investigate` and related routes on `server.py` / `server_simple.py`. Callers (teams-bot, orchestrator, slack-bot) must send `Authorization: Bearer <token>`. Unset token → **503** on those routes.
+- **`SANDBOX_TOKEN_SECRET`** — required by `server.py` (sandbox mode) and sandbox-router; not used by `server_simple.py`.
 
 Generate with `openssl rand -hex 32`. See repo root `.env.example` and Helm `charts/opensre/README.md`.
 

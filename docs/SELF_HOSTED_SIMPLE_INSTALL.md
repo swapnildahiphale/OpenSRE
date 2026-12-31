@@ -18,6 +18,22 @@ Simple-mode image defaults (tag **v1.2.8**):
 
 Override only in a local `my-site.yaml` if you use a private registry.
 
+## Sandbox router and isolation
+
+This install profile runs **simple mode** (`server_simple.py`) with
+`sandboxRouter.enabled: false` and `agent.sandbox.enabled: false`. Investigations
+run in the agent pod, not in gVisor sandboxes, so no sandbox NetworkPolicy or
+`SANDBOX_TOKEN_SECRET` is needed. `INVESTIGATE_AUTH_TOKEN` is still **required**: it
+protects the agent API (see "Required secrets" below).
+
+For isolated sandboxes, use a custom values overlay: enable `services.agent.sandbox`,
+`services.sandboxRouter`, add `SANDBOX_TOKEN_SECRET` next to `INVESTIGATE_AUTH_TOKEN`
+(in `opensre-sre-agent-env` for this profile, or the JWT secret with External Secrets),
+and set `services.sandboxRouter.networkPolicy.enabled` only if your cluster supports
+NetworkPolicy. Both secrets need 32+ characters. The `v1.2.8` images do **not** support
+sandbox mode or the warm pool; use a newer release. See `charts/opensre/README.md`
+(Sandbox mode).
+
 ## Quick install (generic)
 
 ```bash

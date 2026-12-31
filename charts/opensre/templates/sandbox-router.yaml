@@ -1,0 +1,86 @@
+{{- if .Values.services.sandboxRouter.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-router-deployment
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: sandbox-router
+spec:
+  replicas: {{ .Values.services.sandboxRouter.replicas }}
+  selector:
+    matchLabels:
+      app: sandbox-router
+  template:
+    metadata:
+      labels:
+        app: sandbox-router
+    spec:
+      {{- if .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+{{ toYaml .Values.global.imagePullSecrets | indent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: sandbox-router
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+        - name: router
+          image: {{ .Values.services.sandboxRouter.image | quote }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - containerPort: {{ .Values.services.sandboxRouter.servicePort }}
+          env:
+            - name: SANDBOX_NAMESPACE
+              value: {{ .Values.services.agent.sandbox.namespace | default .Values.namespace | quote }}  # pragma: allowlist secret
+{{- include "opensre.investigateAuthTokenEnv" . | nindent 12 }}
+{{- include "opensre.sandboxTokenSecretEnv" . | nindent 12 }}
+{{- if .Values.services.k8sGateway.enabled }}
+            # Sandboxes reach k8s-gateway through the router's /gateway routes
+            - name: K8S_GATEWAY_URL
+              value: {{ printf "http://opensre-k8s-gateway.%s.svc.cluster.local:%v" .Values.namespace .Values.services.k8sGateway.servicePort | quote }}  # pragma: allowlist secret
+{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
+{{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.services.sandboxRouter.servicePort }}
+            initialDelaySeconds: {{ .Values.services.sandboxRouter.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.services.sandboxRouter.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.services.sandboxRouter.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.services.sandboxRouter.readinessProbe.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.services.sandboxRouter.servicePort }}
+            initialDelaySeconds: {{ .Values.services.sandboxRouter.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.services.sandboxRouter.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.services.sandboxRouter.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.services.sandboxRouter.livenessProbe.failureThreshold }}
+          resources:
+{{ toYaml .Values.services.sandboxRouter.resources | indent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-router-svc
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: sandbox-router
+spec:
+  type: ClusterIP
+  selector:
+    app: sandbox-router
+  ports:
+    - name: http
+      protocol: TCP
+      port: {{ .Values.services.sandboxRouter.servicePort }}
+      targetPort: {{ .Values.services.sandboxRouter.servicePort }}
+{{- end }}

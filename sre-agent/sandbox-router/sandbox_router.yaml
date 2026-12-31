@@ -40,6 +40,32 @@ spec:
       - name: router
         # IMPORTANT: Replace this with the full path to the router image you pushed.
         image: IMAGE_PLACEHOLDER
+        env:
+        - name: INVESTIGATE_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: opensre-jwt-secret
+              key: INVESTIGATE_AUTH_TOKEN
+        - name: SANDBOX_TOKEN_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: opensre-jwt-secret
+              key: SANDBOX_TOKEN_SECRET
+        # The router's own namespace. If sandboxes run elsewhere, replace
+        # valueFrom with `value: <sandbox namespace>`; it must match the agent's
+        # SANDBOX_NAMESPACE.
+        - name: SANDBOX_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        # Only with k8s-gateway: lets sandboxes run remote-cluster commands.
+        # - name: K8S_GATEWAY_URL
+        #   value: http://opensre-k8s-gateway.<namespace>.svc.cluster.local:8085  # pragma: allowlist secret
+        # - name: INTERNAL_SERVICE_SECRET
+        #   valueFrom:
+        #     secretKeyRef:
+        #       name: opensre-jwt-secret
+        #       key: INTERNAL_SERVICE_SECRET
         ports:
         - containerPort: 8080
         readinessProbe:

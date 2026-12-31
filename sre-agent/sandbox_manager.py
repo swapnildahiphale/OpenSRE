@@ -18,17 +18,21 @@ Kubernetes Sandbox Manager
 Manages isolated sandboxes for investigations using K8s agent-sandbox.
 Follows the agent-sandbox pattern with FastAPI servers running on port 8888.
 
-Security: Each sandbox gets a unique JWT embedded in its Envoy config.
+Security: Each sandbox gets a unique JWT embedded in its Envoy config, stored with
+its other credentials in a per-sandbox Secret that is deleted with the sandbox.
 The credential-resolver validates this JWT to ensure only legitimate
 sandboxes can request credentials for their designated tenant/team.
+Each sandbox also gets its own inbound token (see sandbox_tokens.py); the shared
+INVESTIGATE_AUTH_TOKEN and SANDBOX_TOKEN_SECRET are never passed to a sandbox.
 """
 
 import json
 import os
 import re
+import secrets
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import requests
@@ -36,9 +40,22 @@ from auth import generate_sandbox_jwt
 from kubernetes import client
 from kubernetes import config as k8s_config
 from kubernetes.client.rest import ApiException
+from sandbox_tokens import (
+    NOT_CLAIMED,
+    claim_token,
+    gateway_token,
+    load_token_secret,
+    sandbox_token,
+)
 
 # K8s names must be lowercase alphanumeric + hyphens, 1-63 chars
 _K8S_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,61}[a-z0-9]$")
+
+# Set by the agent-sandbox claim controller when it adopts a warm-pool pod.
+_POD_NAME_ANNOTATION = "agents.x-k8s.io/pod-name"
+
+# A younger sandbox may still be between creation and getting its Secret.
+_CREDENTIALS_GRACE = timedelta(seconds=30)
 
 
 def _validate_thread_id(thread_id: str) -> None:
@@ -98,6 +115,14 @@ class SandboxExecutionError(Exception):
     pass
 
 
+class SandboxAuthError(SandboxExecutionError):
+    """The router or sandbox rejected our credentials; retrying cannot help."""
+
+
+class SandboxNotClaimedError(SandboxExecutionError):
+    """A warm-pool pod lost its claim, usually to a container restart."""
+
+
 class SandboxInterruptError(Exception):
     """Raised when sandbox interrupt fails."""
 
@@ -111,6 +136,8 @@ class SandboxInfo:
     name: str
     thread_id: str
     created_at: datetime
+    uid: str = ""
+    secret_name: str = ""  # Credentials Secret of a direct sandbox
     namespace: str = "default"
 
 
@@ -126,28 +153,29 @@ class SandboxManager:
             image: Docker image to use for sandboxes (defaults to local image,
                    use ECR URI for production: xxx.dkr.ecr.region.amazonaws.com/opensre-agent:latest)
         """
+        self._token_secret = load_token_secret("opensre-agent")
         self.namespace = namespace
         self.image = image
         self._load_k8s_config()
         self.custom_api = client.CustomObjectsApi()
         self.core_api = client.CoreV1Api()
 
-    def _protect_pod_from_consolidation(self, pod_name: str) -> None:
-        """Annotate a pod with karpenter.sh/do-not-disrupt to prevent eviction.
+    def _protect_pod_from_consolidation(self, sandbox_name: str) -> None:
+        """Annotate a sandbox's pod with karpenter.sh/do-not-disrupt to prevent eviction.
 
         Called after a sandbox is claimed or created so Karpenter won't evict
         active investigation pods during node consolidation. Non-fatal if it fails.
         """
         try:
             self.core_api.patch_namespaced_pod(
-                name=pod_name,
+                name=self._get_sandbox_pod_name(sandbox_name),
                 namespace=self.namespace,
                 body={
                     "metadata": {"annotations": {"karpenter.sh/do-not-disrupt": "true"}}
                 },
             )
         except Exception as e:
-            print(f"⚠️ Failed to annotate pod {pod_name} with do-not-disrupt: {e}")
+            print(f"⚠️ Failed to annotate pod of {sandbox_name} with do-not-disrupt: {e}")
 
     def _load_k8s_config(self):
         """Load Kubernetes configuration."""
@@ -158,30 +186,17 @@ class SandboxManager:
             # Fall back to local kubeconfig (development)
             k8s_config.load_kube_config()
 
-    def _create_envoy_configmap(
-        self,
-        sandbox_name: str,
-        jwt_token: str,
-    ) -> str:
-        """Create a per-sandbox ConfigMap with JWT embedded in Envoy config.
+    @staticmethod
+    def _render_envoy_config(jwt_token: str) -> str:
+        """Render a sandbox's Envoy config with its JWT as a static header.
 
-        Each sandbox gets its own ConfigMap with the JWT as a static header.
         This ensures credential-resolver can cryptographically verify the
         sandbox identity and prevent credential theft via spoofed headers.
-
-        Args:
-            sandbox_name: Name of the sandbox (used for ConfigMap naming)
-            jwt_token: JWT token to embed in the Envoy config
-
-        Returns:
-            Name of the created ConfigMap
         """
-        configmap_name = f"envoy-config-{sandbox_name}"
-
         # Get credential-resolver namespace (where the service runs)
         cred_resolver_ns = os.getenv("CREDENTIAL_RESOLVER_NAMESPACE", "opensre-prod")
 
-        envoy_config = f"""# Envoy proxy configuration for credential injection
+        return f"""# Envoy proxy configuration for credential injection
 # Per-sandbox config with embedded JWT for authentication
 # Generated by SandboxManager - DO NOT EDIT
 
@@ -196,7 +211,7 @@ static_resources:
   - name: http_proxy
     address:
       socket_address:
-        address: 0.0.0.0
+        address: 127.0.0.1
         port_value: 8001
     filter_chains:
     - filters:
@@ -319,7 +334,7 @@ static_resources:
   - name: gh_tls_proxy
     address:
       socket_address:
-        address: 0.0.0.0
+        address: 127.0.0.1
         port_value: 8443
     filter_chains:
     - filters:
@@ -475,50 +490,34 @@ static_resources:
                 port_value: 8002
 """
 
-        configmap = client.V1ConfigMap(
-            api_version="v1",
-            kind="ConfigMap",
-            metadata=client.V1ObjectMeta(
-                name=configmap_name,
-                namespace=self.namespace,
-                labels={
-                    "app": "opensre",
-                    "component": "envoy-config",
-                    "sandbox": sandbox_name,
-                },
+    def _create_sandbox_secret(
+        self, name: str, sandbox_name: str, uid: str, data: dict
+    ) -> None:
+        """Store a sandbox's credentials in a Secret owned by the sandbox.
+
+        Kubernetes then deletes it with the sandbox, including on TTL expiry.
+        """
+        self.core_api.create_namespaced_secret(
+            namespace=self.namespace,
+            body=client.V1Secret(
+                metadata=client.V1ObjectMeta(
+                    name=name,
+                    labels={
+                        "app": "opensre",
+                        "component": "sandbox-credentials",
+                    },
+                    owner_references=[
+                        client.V1OwnerReference(
+                            api_version="agents.x-k8s.io/v1alpha1",
+                            kind="Sandbox",
+                            name=sandbox_name,
+                            uid=uid,
+                        )
+                    ],
+                ),
+                string_data=data,
             ),
-            immutable=True,
-            data={"envoy.yaml": envoy_config},
         )
-
-        try:
-            self.core_api.create_namespaced_config_map(
-                namespace=self.namespace, body=configmap
-            )
-        except ApiException as e:
-            if e.status == 409:
-                # ConfigMap already exists — delete and recreate (immutable ConfigMaps can't be patched)
-                self.core_api.delete_namespaced_config_map(
-                    name=configmap_name, namespace=self.namespace
-                )
-                self.core_api.create_namespaced_config_map(
-                    namespace=self.namespace, body=configmap
-                )
-            else:
-                raise
-
-        return configmap_name
-
-    def _delete_envoy_configmap(self, sandbox_name: str):
-        """Delete the per-sandbox Envoy ConfigMap."""
-        configmap_name = f"envoy-config-{sandbox_name}"
-        try:
-            self.core_api.delete_namespaced_config_map(
-                name=configmap_name, namespace=self.namespace
-            )
-        except ApiException as e:
-            if e.status != 404:
-                raise
 
     def create_sandbox(
         self,
@@ -565,7 +564,7 @@ static_resources:
                 ttl_hours=ttl_hours + 1,  # JWT valid slightly longer than sandbox TTL
             )
 
-        # Get credential-resolver namespace (used for both configmap and env vars)
+        # Get credential-resolver namespace (used for env vars)
         cred_resolver_ns = os.getenv("CREDENTIAL_RESOLVER_NAMESPACE", "opensre-prod")
 
         # Fetch configured integrations (non-sensitive metadata for system prompt)
@@ -574,8 +573,15 @@ static_resources:
         )
         print(f"📦 Configured integrations for sandbox: {configured_integrations}")
 
-        # Create per-sandbox ConfigMap with JWT embedded in Envoy config
-        envoy_configmap_name = self._create_envoy_configmap(sandbox_name, jwt_token)
+        # Random suffix: a new pod must not pick up the Secret of an older sandbox
+        # of the same name that is still being deleted.
+        secret_name = f"{sandbox_name}-{secrets.token_hex(4)}"
+
+        def from_secret(key: str) -> dict:
+            return {
+                "name": key,
+                "valueFrom": {"secretKeyRef": {"name": secret_name, "key": key}},
+            }
 
         sandbox_manifest = {
             "apiVersion": "agents.x-k8s.io/v1alpha1",
@@ -625,7 +631,8 @@ static_resources:
                                     if "ecr" in self.image or "gcr" in self.image
                                     else "IfNotPresent"
                                 ),
-                                # FastAPI server runs automatically via CMD in Dockerfile
+                                # The image CMD starts the agent API, not the sandbox server
+                                "command": ["python", "sandbox_server.py"],
                                 "ports": [{"containerPort": 8888, "name": "sandbox"}],
                                 "env": [
                                     # Tenant context for credential lookup (no secrets!)
@@ -640,7 +647,7 @@ static_resources:
                                 ]
                                 # Config-driven agents: TEAM_TOKEN enables loading config from Config Service
                                 + (
-                                    [{"name": "TEAM_TOKEN", "value": team_token}]
+                                    [from_secret("TEAM_TOKEN")]
                                     if team_token
                                     else []
                                 )
@@ -648,8 +655,11 @@ static_resources:
                                     # Config Service URL (must use correct namespace)
                                     {
                                         "name": "CONFIG_SERVICE_URL",
-                                        "value": f"http://opensre-config-service.{self.namespace}.svc.cluster.local:8080",
+                                        "value": os.getenv("SANDBOX_CONFIG_SERVICE_URL")
+                                        or f"http://opensre-config-service.{self.namespace}.svc.cluster.local:8080",  # pragma: allowlist secret
                                     },
+                                    # Valid for this sandbox only
+                                    from_secret("SANDBOX_AUTH_TOKEN"),
                                     # Claude SDK: route API requests through proxy
                                     # (proxy injects x-api-key header for Anthropic)
                                     {
@@ -734,11 +744,13 @@ static_resources:
                                         "value": "https://github.com/",
                                     },
                                     # K8s Gateway: route K8s commands to customer clusters
-                                    # via k8s-agent (deployed in customer clusters via Helm)
+                                    # via k8s-agent (deployed in customer clusters via Helm).
+                                    # sandbox-router checks the token, which only covers this org.
                                     {
                                         "name": "K8S_GATEWAY_URL",
-                                        "value": f"http://opensre-k8s-gateway.{self.namespace}.svc.cluster.local:8085",
+                                        "value": self._sandbox_gateway_url(),
                                     },
+                                    from_secret("K8S_GATEWAY_TOKEN"),
                                     # gh CLI: route HTTPS API calls through Envoy TLS listener
                                     {
                                         "name": "GH_HOST",
@@ -881,7 +893,12 @@ static_resources:
                         "volumes": [
                             {
                                 "name": "envoy-config",
-                                "configMap": {"name": envoy_configmap_name},
+                                "secret": {
+                                    "secretName": secret_name,
+                                    "items": [
+                                        {"key": "envoy.yaml", "path": "envoy.yaml"}
+                                    ],
+                                },
                             },
                             {
                                 "name": "gh-tls-cert",
@@ -894,6 +911,9 @@ static_resources:
                 "shutdownPolicy": "Delete",
                 "shutdownTime": shutdown_time,
                 "replicas": 1,
+                # The router finds the pod by this Service. agent-sandbox v0.4.6+ only
+                # creates it on request; older versions ignore the field.
+                "service": True,  # pragma: allowlist secret
             },
         }
 
@@ -904,30 +924,48 @@ static_resources:
                 "runtimeClassName"
             ] = "gvisor"
 
+        sandbox_key = {
+            "group": "agents.x-k8s.io",
+            "version": "v1alpha1",
+            "namespace": self.namespace,
+            "plural": "sandboxes",
+        }
         try:
-            self.custom_api.create_namespaced_custom_object(
-                group="agents.x-k8s.io",
-                version="v1alpha1",
-                namespace=self.namespace,
-                plural="sandboxes",
-                body=sandbox_manifest,
-            )
-
-            return SandboxInfo(
-                name=sandbox_name,
-                thread_id=thread_id,
-                created_at=datetime.utcnow(),
-                namespace=self.namespace,
+            sandbox = self.custom_api.create_namespaced_custom_object(
+                **sandbox_key, body=sandbox_manifest
             )
         except ApiException as e:
-            # Clean up the ConfigMap (contains JWT) to prevent orphaning
-            try:
-                self.core_api.delete_namespaced_config_map(
-                    name=envoy_configmap_name, namespace=self.namespace
-                )
-            except Exception:
-                pass  # Best-effort cleanup
             raise Exception(f"Failed to create sandbox: {e}")
+
+        # The credential is bound to the sandbox's UID, so the Secret comes second.
+        # The kubelet holds the pod back until the Secret exists.
+        uid = sandbox["metadata"]["uid"]
+        secret_data = {
+            "envoy.yaml": self._render_envoy_config(jwt_token),
+            "SANDBOX_AUTH_TOKEN": sandbox_token(
+                self._token_secret, self.namespace, sandbox_name, uid
+            ),
+            "K8S_GATEWAY_TOKEN": gateway_token(
+                self._token_secret, self.namespace, sandbox_name, tenant_id
+            ),
+        }
+        if team_token:
+            secret_data["TEAM_TOKEN"] = team_token
+        try:
+            self._create_sandbox_secret(secret_name, sandbox_name, uid, secret_data)
+        except ApiException as e:
+            self.custom_api.delete_namespaced_custom_object(
+                **sandbox_key, name=sandbox_name
+            )
+            raise Exception(f"Failed to store credentials for {sandbox_name}: {e}")
+
+        return SandboxInfo(  # pragma: allowlist secret
+            name=sandbox_name,
+            thread_id=thread_id,
+            created_at=datetime.utcnow(),
+            uid=uid,
+            namespace=self.namespace,
+        )
 
     def get_sandbox(self, thread_id: str) -> Optional[SandboxInfo]:
         """Get sandbox info for a thread. Returns info if sandbox exists.
@@ -948,6 +986,13 @@ static_resources:
                 )
 
                 created = sandbox.get("metadata", {}).get("creationTimestamp")
+                pod_template = sandbox.get("spec", {}).get("podTemplate", {})
+                volumes = pod_template.get("spec", {}).get("volumes") or []
+                secret_names = [
+                    v["secret"]["secretName"]
+                    for v in volumes
+                    if v["name"] == "envoy-config" and "secret" in v
+                ]
 
                 return SandboxInfo(
                     name=sandbox_name,
@@ -957,6 +1002,8 @@ static_resources:
                         if created
                         else datetime.utcnow()
                     ),
+                    uid=sandbox.get("metadata", {}).get("uid", ""),
+                    secret_name=secret_names[0] if secret_names else "",
                     namespace=self.namespace,
                 )
             except ApiException as e:
@@ -970,8 +1017,8 @@ static_resources:
 
         Extends the sandbox lifetime by a full TTL period from the current time.
         Handles both naming conventions:
-        - claim-* (warm pool): patches SandboxClaim.spec.lifecycle.shutdownTime
         - investigation-* (direct): patches Sandbox.spec.shutdownTime
+        - claim-* (warm pool): patches SandboxClaim.spec.lifecycle.shutdownTime
 
         Non-fatal: logs a warning on failure but doesn't break the follow-up flow.
         """
@@ -981,15 +1028,7 @@ static_resources:
 
         template_namespace = os.getenv("WARMPOOL_TEMPLATE_NAMESPACE", "opensre-prod")
 
-        # Try claim-* (warm pool) first, then investigation-* (direct)
         patches = [
-            (
-                f"claim-{thread_id}",
-                "extensions.agents.x-k8s.io",
-                "sandboxclaims",
-                template_namespace,
-                {"spec": {"lifecycle": {"shutdownTime": new_shutdown_time}}},
-            ),
             (
                 f"investigation-{thread_id}",
                 "agents.x-k8s.io",
@@ -997,8 +1036,16 @@ static_resources:
                 self.namespace,
                 {"spec": {"shutdownTime": new_shutdown_time}},
             ),
+            (
+                f"claim-{thread_id}",
+                "extensions.agents.x-k8s.io",
+                "sandboxclaims",
+                template_namespace,
+                {"spec": {"lifecycle": {"shutdownTime": new_shutdown_time}}},
+            ),
         ]
 
+        failures = []
         for name, group, plural, namespace, body in patches:
             try:
                 self.custom_api.patch_namespaced_custom_object(
@@ -1014,16 +1061,41 @@ static_resources:
                 )
                 return True
             except ApiException as e:
-                if e.status == 404:
-                    continue
-                print(f"⚠️ Failed to reset TTL for {name}: {e}")
-                return False
+                failures.append(f"{plural}/{name}: HTTP {e.status}")
+                # 403: the Role only covers sandboxclaims when the warm pool is on
+                if e.status not in (403, 404):
+                    break
 
-        print(f"⚠️ No sandbox found to reset TTL for thread {thread_id}")
+        print(f"⚠️ Failed to reset TTL for thread {thread_id} ({', '.join(failures)})")
         return False
 
+    def lacks_credentials(self, sandbox: SandboxInfo) -> bool:  # pragma: allowlist secret
+        """Whether a direct sandbox never got its Secret, so its pod cannot start.
+
+        Happens if the agent dies between creating the two. The Role cannot read
+        Secrets, so ask with a dry-run create, which conflicts if one exists.
+        """
+        if not sandbox.secret_name:
+            return False
+        age = datetime.now(timezone.utc) - sandbox.created_at
+        if age < _CREDENTIALS_GRACE:
+            return False
+        try:
+            self.core_api.create_namespaced_secret(
+                namespace=self.namespace,
+                body=client.V1Secret(
+                    metadata=client.V1ObjectMeta(name=sandbox.secret_name)
+                ),
+                dry_run="All",
+            )
+        except ApiException as e:
+            if e.status != 409:
+                print(f"⚠️ Cannot check credentials of {sandbox.name}: HTTP {e.status}")
+            return False
+        return True  # pragma: allowlist secret
+
     def delete_sandbox(self, thread_id: str):
-        """Delete a sandbox and clean up associated resources (ConfigMap).
+        """Delete a sandbox. Kubernetes deletes its credentials Secret with it.
 
         Handles both naming conventions (investigation-* and claim-*).
         """
@@ -1041,9 +1113,6 @@ static_resources:
                 if e.status != 404:
                     raise
 
-            # Clean up per-sandbox Envoy ConfigMap
-            self._delete_envoy_configmap(sandbox_name)
-
     def wait_for_ready(self, thread_id: str, timeout: int = 120) -> bool:
         """
         Wait for sandbox pod to be ready and FastAPI server to be responding.
@@ -1054,6 +1123,9 @@ static_resources:
 
         Returns:
             True if ready, False if timeout
+
+        Raises:
+            SandboxAuthError: If the router or sandbox rejects our credentials
         """
         start_time = time.time()
         sandbox_name = f"investigation-{thread_id}"
@@ -1079,15 +1151,14 @@ static_resources:
                             # via the sandbox-router (same path as execute_in_sandbox)
                             try:
                                 router_url = self.get_router_url()
+                                # /sessions rather than /health: it needs the sandbox
+                                # credential, so a key mismatch surfaces here.
                                 health_response = requests.get(
-                                    f"{router_url}/health",
-                                    headers={
-                                        "X-Sandbox-ID": sandbox_name,
-                                        "X-Sandbox-Port": "8888",
-                                        "X-Sandbox-Namespace": self.namespace,
-                                    },
+                                    f"{router_url}/sessions",
+                                    headers=self._router_headers(sandbox_name),
                                     timeout=5,
                                 )
+                                self._raise_for_auth(health_response, sandbox_name)
                                 if health_response.status_code == 200:
                                     print(
                                         f"✅ Sandbox {sandbox_name} health check passed"
@@ -1121,9 +1192,58 @@ static_resources:
         local_port = os.getenv("ROUTER_LOCAL_PORT")
         if local_port:
             return f"http://localhost:{local_port}"
+        return self._in_cluster_router_url()
+
+    @staticmethod
+    def _in_cluster_router_url() -> str:
+        base_url = os.getenv("SANDBOX_ROUTER_BASE_URL", "").strip()
+        if base_url:
+            return base_url.rstrip("/")
         # Router is deployed in opensre-prod namespace, sandboxes in default
         router_namespace = os.getenv("ROUTER_NAMESPACE", "opensre-prod")
         return f"http://sandbox-router-svc.{router_namespace}.svc.cluster.local:8080"
+
+    def _sandbox_gateway_url(self) -> str:
+        """k8s-gateway as sandboxes reach it: through the router."""
+        return f"{self._in_cluster_router_url()}/gateway"
+
+    def _service_auth_headers(self) -> dict:
+        headers: dict = {}
+        auth_token = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
+        if auth_token:
+            headers["Authorization"] = f"Bearer {auth_token}"
+        return headers
+
+    @staticmethod
+    def _raise_for_auth(response: requests.Response, sandbox_name: str) -> None:
+        """Raise on 401/403 instead of letting callers retry."""
+        if response.status_code not in (401, 403):
+            return
+        try:
+            detail = response.json().get("detail", "")
+        except (ValueError, AttributeError):
+            detail = ""
+        if detail == NOT_CLAIMED:
+            raise SandboxNotClaimedError(
+                f"Sandbox {sandbox_name} no longer holds a credential, most likely "
+                "because its container restarted. It has to be replaced; its session "
+                "is lost."
+            )
+        raise SandboxAuthError(
+            f"Request to sandbox {sandbox_name} was rejected with HTTP "
+            f"{response.status_code} ({detail or 'no detail'}). INVESTIGATE_AUTH_TOKEN "
+            "and SANDBOX_TOKEN_SECRET must be identical on the agent and "
+            "sandbox-router; sandboxes created before a key change must be recreated."
+        )
+
+    def _router_headers(self, sandbox_name: str, uid: str = "") -> dict:
+        return {
+            "X-Sandbox-ID": sandbox_name,
+            "X-Sandbox-UID": uid or self._sandbox_metadata(sandbox_name)["uid"],
+            "X-Sandbox-Port": "8888",
+            "X-Sandbox-Namespace": self.namespace,
+            **self._service_auth_headers(),
+        }
 
     def execute_in_sandbox(
         self,
@@ -1153,11 +1273,7 @@ static_resources:
         """
         router_url = self.get_router_url()
 
-        headers = {
-            "X-Sandbox-ID": sandbox_info.name,
-            "X-Sandbox-Port": "8888",
-            "X-Sandbox-Namespace": self.namespace,
-        }
+        headers = self._router_headers(sandbox_info.name, sandbox_info.uid)  # pragma: allowlist secret
 
         payload = {"prompt": prompt, "thread_id": sandbox_info.thread_id}
 
@@ -1181,6 +1297,7 @@ static_resources:
                 stream=True,
                 timeout=(30, 300),  # (connect, read) - 5 min read timeout
             )
+            self._raise_for_auth(response, sandbox_info.name)  # pragma: allowlist secret
             response.raise_for_status()
             return response
         except requests.RequestException as e:
@@ -1212,11 +1329,7 @@ static_resources:
         """
         router_url = self.get_router_url()
 
-        headers = {
-            "X-Sandbox-ID": sandbox_info.name,
-            "X-Sandbox-Port": "8888",
-            "X-Sandbox-Namespace": self.namespace,
-        }
+        headers = self._router_headers(sandbox_info.name, sandbox_info.uid)  # pragma: allowlist secret
 
         payload = {"thread_id": sandbox_info.thread_id}
 
@@ -1228,9 +1341,10 @@ static_resources:
                 stream=True,
                 timeout=(30, 300),  # (connect, read) - 5 min read timeout
             )
+            self._raise_for_auth(response, sandbox_info.name)  # pragma: allowlist secret
             response.raise_for_status()
             return response
-        except requests.RequestException as e:
+        except (requests.RequestException, SandboxExecutionError) as e:
             raise SandboxInterruptError(
                 f"Failed to interrupt sandbox via Router: {e}"
             ) from e
@@ -1251,11 +1365,7 @@ static_resources:
         """
         router_url = self.get_router_url()
 
-        headers = {
-            "X-Sandbox-ID": sandbox_info.name,
-            "X-Sandbox-Port": "8888",
-            "X-Sandbox-Namespace": self.namespace,
-        }
+        headers = self._router_headers(sandbox_info.name, sandbox_info.uid)  # pragma: allowlist secret
 
         payload = {"thread_id": sandbox_info.thread_id, "answers": answers}
 
@@ -1263,6 +1373,7 @@ static_resources:
             response = requests.post(
                 f"{router_url}/answer", headers=headers, json=payload, timeout=10
             )
+            self._raise_for_auth(response, sandbox_info.name)  # pragma: allowlist secret
             response.raise_for_status()
             return response.json()
         except requests.RequestException as e:
@@ -1446,53 +1557,52 @@ static_resources:
         print(f"⏰ SandboxClaim {claim_name} binding timed out after {elapsed:.0f}s")
         return None
 
-    def _get_sandbox_pod_ip(self, sandbox_name: str) -> Optional[str]:
-        """Get the pod IP for a sandbox by looking up its pods via the K8s API."""
-        try:
-            # The sandbox controller labels pods with a name-hash selector
-            sandbox = self.custom_api.get_namespaced_custom_object(
-                group="agents.x-k8s.io",
-                version="v1alpha1",
-                namespace=self.namespace,
-                plural="sandboxes",
-                name=sandbox_name,
+    def _sandbox_metadata(self, sandbox_name: str) -> dict:
+        sandbox = self.custom_api.get_namespaced_custom_object(
+            group="agents.x-k8s.io",
+            version="v1alpha1",
+            namespace=self.namespace,
+            plural="sandboxes",
+            name=sandbox_name,
+        )
+        return sandbox["metadata"]
+
+    def _get_sandbox_pod_name(self, sandbox_name: str, metadata: dict = None) -> str:
+        """Return the pod backing a sandbox.
+
+        Adopted warm-pool pods keep their pool name, which the claim controller
+        records in an annotation. Otherwise the pod is named after the sandbox.
+        """
+        metadata = metadata or self._sandbox_metadata(sandbox_name)
+        annotations = metadata.get("annotations") or {}
+        return annotations.get(_POD_NAME_ANNOTATION) or sandbox_name
+
+    def _claim_target(self, sandbox_name: str) -> tuple[str, dict]:
+        """Return the /claim URL and headers for a bound warm-pool sandbox."""
+        metadata = self._sandbox_metadata(sandbox_name)
+        pod_name = self._get_sandbox_pod_name(sandbox_name, metadata)
+        uid = metadata["uid"]
+        claim_header = {
+            "X-Sandbox-Claim-Token": claim_token(
+                self._token_secret, self.namespace, pod_name
             )
-            # Get pod labels from the sandbox's podTemplate
-            pod_labels = (
-                sandbox.get("spec", {})
-                .get("podTemplate", {})
-                .get("metadata", {})
-                .get("labels", {})
-            )
-            if pod_labels:
-                selector = ",".join(f"{k}={v}" for k, v in pod_labels.items())
-                pods = self.core_api.list_namespaced_pod(
-                    namespace=self.namespace, label_selector=selector
-                )
-                for pod in pods.items:
-                    if pod.status and pod.status.pod_ip:
-                        return pod.status.pod_ip
-        except ApiException as e:
-            print(
-                f"⚠️ K8s API error looking up sandbox {sandbox_name}: {e.status} {e.reason}"
+        }
+        if os.getenv("SANDBOX_CLAIM_DIRECT", "").lower() not in ("1", "true", "yes"):  # pragma: allowlist secret
+            return (
+                f"{self.get_router_url()}/claim",
+                {**self._router_headers(sandbox_name, uid), **claim_header},
             )
 
-        # Fallback: try listing pods with the sandbox-name-hash label
-        # (used by the agent-sandbox controller for headless Service selectors)
-        try:
-            pods = self.core_api.list_namespaced_pod(
-                namespace=self.namespace,
-                label_selector=f"agents.x-k8s.io/sandbox-name={sandbox_name}",
-            )
-            for pod in pods.items:
-                if pod.status and pod.status.pod_ip:
-                    return pod.status.pod_ip
-        except ApiException as e:
-            print(
-                f"⚠️ K8s API error listing pods for {sandbox_name}: {e.status} {e.reason}"
-            )
-
-        return None
+        pod = self.core_api.read_namespaced_pod(
+            name=pod_name, namespace=self.namespace
+        )
+        if not pod.status or not pod.status.pod_ip:
+            raise LookupError(f"pod {pod_name} has no IP yet")
+        token = sandbox_token(self._token_secret, self.namespace, sandbox_name, uid)
+        return (
+            f"http://{pod.status.pod_ip}:8888/claim",
+            {"Authorization": f"Bearer {token}", **claim_header},
+        )
 
     def inject_jwt(
         self,
@@ -1507,8 +1617,8 @@ static_resources:
         """
         Inject JWT and tenant context into a warm sandbox via /claim endpoint.
 
-        Calls the sandbox pod directly by IP (from K8s API) to avoid DNS
-        propagation delays. Falls back to routing through sandbox-router.
+        Goes through sandbox-router. Set SANDBOX_CLAIM_DIRECT=1 to call the pod
+        IP instead, which needs a NetworkPolicy that admits the agent on port 8888.
 
         Args:
             sandbox_name: Name of the sandbox
@@ -1520,74 +1630,48 @@ static_resources:
 
         Returns:
             True if successful, False otherwise
+
+        Raises:
+            SandboxAuthError: If the router or sandbox rejects our credentials
         """
         payload = {
             "jwt_token": jwt_token,
             "thread_id": thread_id,
             "tenant_id": tenant_id,
             "team_id": team_id,
+            "k8s_gateway_url": self._sandbox_gateway_url(),
+            "k8s_gateway_token": gateway_token(
+                self._token_secret, self.namespace, sandbox_name, tenant_id
+            ),
         }
         if team_token:
             payload["team_token"] = team_token
         if configured_integrations:
             payload["configured_integrations"] = configured_integrations
 
-        # Build auth headers for /claim endpoint
-        claim_headers = {}
-        auth_token = os.getenv("INVESTIGATE_AUTH_TOKEN", "")
-        if auth_token:
-            claim_headers["Authorization"] = f"Bearer {auth_token}"
-
-        # Try direct pod IP first (avoids DNS propagation delays)
-        for attempt in range(5):
-            pod_ip = self._get_sandbox_pod_ip(sandbox_name)
-            if pod_ip:
-                try:
-                    response = requests.post(
-                        f"http://{pod_ip}:8888/claim",
-                        json=payload,
-                        headers=claim_headers,
-                        timeout=10,
-                    )
+        attempts = 5
+        for attempt in range(1, attempts + 1):
+            try:
+                url, headers = self._claim_target(sandbox_name)
+                # The router retries its own connects for ~23s while DNS settles.
+                response = requests.post(
+                    url, json=payload, headers=headers, timeout=(10, 40)
+                )
+                self._raise_for_auth(response, sandbox_name)
+                # 409 is only returned to a caller holding this sandbox's
+                # credential, so an earlier attempt of ours already succeeded.
+                if response.status_code != 409:
                     response.raise_for_status()
-                    print(
-                        f"✅ Injected JWT into sandbox {sandbox_name} (direct pod IP {pod_ip})"
-                    )
-                    return True
-                except requests.RequestException as e:
-                    if (
-                        isinstance(e, requests.exceptions.HTTPError)
-                        and e.response is not None
-                        and e.response.status_code == 409
-                    ):
-                        print(
-                            f"✅ JWT already injected into {sandbox_name} (409 = success)"
-                        )
-                        return True
-
-                    if attempt < 4:
-                        delay = min(1.0 * (2**attempt), 4.0)
-                        print(
-                            f"⚠️ JWT inject attempt {attempt + 1}/5 failed for {sandbox_name} "
-                            f"(pod IP {pod_ip}), retrying in {delay}s... ({e})"
-                        )
-                        time.sleep(delay)
-                    else:
-                        print(f"❌ Failed to inject JWT into {sandbox_name}: {e}")
-                        return False
-            else:
-                if attempt < 4:
-                    delay = min(1.0 * (2**attempt), 4.0)
-                    print(
-                        f"⚠️ JWT inject attempt {attempt + 1}/5: pod IP not found for "
-                        f"{sandbox_name}, retrying in {delay}s..."
-                    )
-                    time.sleep(delay)
-                else:
-                    print(
-                        f"❌ Failed to inject JWT into {sandbox_name}: pod IP not found"
-                    )
-                    return False
+                print(f"✅ Injected JWT into sandbox {sandbox_name}")
+                return True  # pragma: allowlist secret
+            except (requests.RequestException, ApiException, LookupError) as e:
+                print(
+                    f"⚠️ JWT inject attempt {attempt}/{attempts} failed for "
+                    f"{sandbox_name}: {e}"
+                )
+            if attempt < attempts:
+                time.sleep(min(2 ** (attempt - 1), 4))
+        return False
 
     def delete_sandbox_claim(self, thread_id: str):
         """Delete a SandboxClaim."""
@@ -1737,6 +1821,10 @@ static_resources:
                 namespace=self.namespace,
             )
 
+        except SandboxAuthError:
+            # Direct creation would be rejected for the same reason.
+            self.delete_sandbox_claim(thread_id)
+            raise
         except Exception as e:
             total_ms = (time.time() - warmpool_start) * 1000
             print(
@@ -1759,6 +1847,20 @@ static_resources:
             if not self.wait_for_ready(thread_id):
                 raise Exception(f"Sandbox {sandbox_info.name} failed to become ready")
             return sandbox_info
+
+    def replace_unclaimed_sandbox(self, thread_id: str, **kwargs) -> SandboxInfo:  # pragma: allowlist secret
+        """Replace a warm-pool sandbox that lost its claim; see SandboxNotClaimedError.
+
+        Uses direct creation: a new claim would have the same name as the one that is
+        still being deleted. Takes the same arguments as create_sandbox().
+        """
+        self.delete_sandbox_claim(thread_id)
+        sandbox = self.create_sandbox(thread_id, **kwargs)
+        if not self.wait_for_ready(thread_id):
+            raise SandboxExecutionError(
+                f"Replacement sandbox {sandbox.name} failed to become ready"
+            )
+        return sandbox
 
     def get_warm_pool_status(self) -> dict:
         """

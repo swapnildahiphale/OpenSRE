@@ -62,6 +62,8 @@ spec:
               value: {{ .Values.services.k8sGateway.heartbeatIntervalSeconds | quote }}
             - name: COMMAND_TIMEOUT_SECONDS
               value: {{ .Values.services.k8sGateway.commandTimeoutSeconds | quote }}
+            # Lets the gateway check X-Internal-Service on /internal/* requests
+{{- include "opensre.internalServiceSecretEnv" . | nindent 12 }}
             # Config service URL for token validation (K8S_GATEWAY_ prefix required by pydantic-settings)
             - name: K8S_GATEWAY_CONFIG_SERVICE_URL
               value: {{ printf "http://opensre-config-service.%s.svc.cluster.local:%d" .Values.namespace (int .Values.services.configService.servicePort) | quote }}

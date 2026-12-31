@@ -1,0 +1,53 @@
+# Ingress restrictions for sandbox-router and investigation sandboxes.
+# Apply sandbox-router-ingress where the router runs and opensre-sandbox-ingress where
+# sandbox pods run. Set the namespaceSelector below to the router's namespace.
+# Egress policies are covered separately (see issue #37).
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-router-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: sandbox-router
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: opensre-agent
+              component: server
+        # Only with k8s-gateway, for the router's /gateway routes:
+        # - namespaceSelector:
+        #     matchLabels:
+        #       kubernetes.io/metadata.name: <sandbox namespace>
+        #   podSelector:
+        #     matchLabels:
+        #       opensre.in/isolation: sandbox
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opensre-sandbox-ingress
+spec:
+  podSelector:
+    matchLabels:
+      opensre.in/isolation: sandbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opensre-prod
+          podSelector:
+            matchLabels:
+              app: sandbox-router
+      ports:
+        - protocol: TCP
+          port: 8888

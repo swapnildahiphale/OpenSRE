@@ -4,11 +4,12 @@ FROM python:3.13-slim
 WORKDIR /app
 
 # Installation of dependencies for sandbox router.
-COPY requirements.txt .
+COPY sandbox-router/requirements.txt ./requirements.txt
 
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
-COPY sandbox_router.py .
+COPY sandbox-router/sandbox_router.py .
+COPY service_auth.py sandbox_tokens.py ./
 
 # Change ownership of the /app directory to the non-root user 1000.
 RUN chown -R 1000:1000 /app

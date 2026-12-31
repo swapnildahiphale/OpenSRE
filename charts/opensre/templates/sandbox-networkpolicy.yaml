@@ -1,0 +1,57 @@
+{{- if and .Values.services.agent.sandbox.enabled .Values.services.sandboxRouter.enabled .Values.services.sandboxRouter.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-router-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: sandbox-router
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: opensre-agent
+              component: server
+        {{- if .Values.services.k8sGateway.enabled }}
+        # For the router's /gateway routes, which need a sandbox's gateway token.
+        # Everything else on the router still needs INVESTIGATE_AUTH_TOKEN.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.services.agent.sandbox.namespace | default .Values.namespace }}  # pragma: allowlist secret
+          podSelector:
+            matchLabels:
+              opensre.in/isolation: sandbox
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.services.sandboxRouter.servicePort }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opensre-sandbox-ingress
+  namespace: {{ .Values.services.agent.sandbox.namespace | default .Values.namespace }}  # pragma: allowlist secret
+spec:
+  podSelector:
+    matchLabels:
+      opensre.in/isolation: sandbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # The router stays in the release namespace even when sandboxes do not.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.namespace }}
+          podSelector:
+            matchLabels:
+              app: sandbox-router
+      ports:
+        - protocol: TCP
+          port: 8888
+{{- end }}

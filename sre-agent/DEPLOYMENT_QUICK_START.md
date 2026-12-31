@@ -16,7 +16,9 @@ Builds image, starts server on port 8000, auto-cleans on Ctrl+C.
 
 Test with:
 ```bash
+# INVESTIGATE_AUTH_TOKEN: the value from your .env
 curl -X POST http://localhost:8000/investigate \
+  -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"prompt": "What is 2+2?"}'
 ```

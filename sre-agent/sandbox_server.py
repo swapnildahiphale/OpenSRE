@@ -24,15 +24,16 @@ Streams structured events via SSE (Server-Sent Events) for slack-bot consumption
 
 import asyncio
 import os
-import secrets
 
 # Add /app to path for imports
 import sys
 from typing import Dict, List, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel
+from sandbox_tokens import NOT_CLAIMED
+from service_auth import bearer_token, tokens_match
 
 sys.path.insert(0, "/app")
 from agent import InteractiveAgentSession, create_agent_session
@@ -43,7 +44,57 @@ app = FastAPI(
     title="OpenSRE Sandbox Runtime",
     description="Executes investigation agents in isolated sandbox with interrupt support",
     version="2.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
+
+CLAIM_TOKEN_HEADER = "X-Sandbox-Claim-Token"
+
+
+def _load_claim_token() -> str:
+    path = os.getenv("SANDBOX_CLAIM_TOKEN_FILE", "")
+    if not path:
+        return ""
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError as e:
+        raise SystemExit(f"opensre-sandbox: cannot read claim token: {e}")
+
+
+# This sandbox's own credential. Warm-pool pods start without one and receive it
+# through /claim, which is guarded by a token bound to the pod name.
+_sandbox_auth_token = os.getenv("SANDBOX_AUTH_TOKEN", "").strip()
+_claim_token = _load_claim_token()
+
+if not _sandbox_auth_token and not _claim_token:
+    raise SystemExit(
+        "opensre-sandbox: SANDBOX_AUTH_TOKEN (direct sandbox) or "
+        "SANDBOX_CLAIM_TOKEN_FILE (warm-pool pod) is required"
+    )
+
+
+def verify_sandbox_auth(request: Request) -> None:
+    """Accept only the credential issued to this sandbox."""
+    token = bearer_token(request)
+    if not _sandbox_auth_token:
+        raise HTTPException(status_code=403, detail=NOT_CLAIMED)
+    if not tokens_match(token, _sandbox_auth_token):
+        raise HTTPException(status_code=403, detail="Invalid sandbox credential")
+
+
+def verify_claim_auth(request: Request) -> None:
+    """Accept the pod's claim token until claimed, then the sandbox credential."""
+    if _sandbox_auth_token:
+        verify_sandbox_auth(request)
+        return
+    presented = request.headers.get(CLAIM_TOKEN_HEADER, "")
+    if not presented:
+        raise HTTPException(status_code=401, detail="Missing claim token")
+    if not tokens_match(presented, _claim_token):
+        raise HTTPException(status_code=403, detail="Invalid claim token")
+
 
 # Global session manager: thread_id -> Agent session (InteractiveAgentSession)
 _sessions: Dict[str, InteractiveAgentSession] = {}
@@ -110,6 +161,8 @@ class ClaimRequest(BaseModel):
     configured_integrations: Optional[str] = (
         None  # JSON list of configured integrations (non-sensitive metadata)
     )
+    k8s_gateway_url: Optional[str] = None
+    k8s_gateway_token: Optional[str] = None  # Scoped to this sandbox's org
 
 
 class ExecuteResponse(BaseModel):
@@ -140,7 +193,7 @@ async def health():
     }
 
 
-@app.get("/sessions")
+@app.get("/sessions", dependencies=[Depends(verify_sandbox_auth)])
 async def list_sessions():
     """List active sessions (for debugging)."""
     return {
@@ -151,19 +204,21 @@ async def list_sessions():
     }
 
 
-_CLAIM_AUTH_TOKEN = os.getenv("INVESTIGATE_AUTH_TOKEN", "").strip()
 _claim_lock = asyncio.Lock()
 
 
-@app.post("/claim")
-async def claim_sandbox(request: ClaimRequest, raw_request: Request):
+@app.post("/claim", dependencies=[Depends(verify_claim_auth)])
+async def claim_sandbox(
+    request: ClaimRequest, credential: str = Depends(bearer_token)
+):
     """
     Claim a warm sandbox by injecting JWT and setting context.
 
     This endpoint is called by the SandboxManager after a SandboxClaim
     binds to a warm pod. It:
     1. Writes JWT to /tmp/sandbox-jwt (read by Envoy Lua filter)
-    2. Sets environment variables for tenant context
+    2. Adopts the request's Bearer token as this sandbox's credential
+    3. Sets environment variables for tenant context
 
     Once claimed, the sandbox is ready for use and Envoy will inject
     the JWT in ext_authz requests.
@@ -171,24 +226,14 @@ async def claim_sandbox(request: ClaimRequest, raw_request: Request):
     import stat
     from pathlib import Path
 
-    # Require service-to-service auth (same token as /investigate; fail-closed).
-    if not _CLAIM_AUTH_TOKEN:
-        raise HTTPException(
-            status_code=503,
-            detail="Service authentication is not configured",
-        )
-    auth_header = raw_request.headers.get("authorization", "")
-    if not auth_header.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
-    token = auth_header.split(" ", 1)[1].strip()
-    if not secrets.compare_digest(token, _CLAIM_AUTH_TOKEN):
-        raise HTTPException(status_code=403, detail="Invalid service token")
+    global _sandbox_auth_token
 
     jwt_path = Path("/tmp/sandbox-jwt")
 
     # Atomic check-and-claim under lock to prevent race between concurrent requests
     async with _claim_lock:
-        if jwt_path.exists() and jwt_path.read_text().strip():
+        # Not the JWT file: it outlives a container restart, the credential does not.
+        if _sandbox_auth_token:
             raise HTTPException(
                 status_code=409,
                 detail="Sandbox already claimed",
@@ -197,6 +242,7 @@ async def claim_sandbox(request: ClaimRequest, raw_request: Request):
         # Write JWT to file (Envoy Lua filter reads this on each request)
         jwt_path.write_text(request.jwt_token)
         jwt_path.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 0600 — owner only
+        _sandbox_auth_token = credential
 
     # Set environment variables for tenant context
     # These are used by the agent for logging and context
@@ -213,6 +259,9 @@ async def claim_sandbox(request: ClaimRequest, raw_request: Request):
         os.environ["TEAM_TOKEN"] = request.team_token
     if request.configured_integrations:
         os.environ["CONFIGURED_INTEGRATIONS"] = request.configured_integrations
+    if request.k8s_gateway_url and request.k8s_gateway_token:
+        os.environ["K8S_GATEWAY_URL"] = request.k8s_gateway_url
+        os.environ["K8S_GATEWAY_TOKEN"] = request.k8s_gateway_token
 
     print(
         f"🔑 [CLAIM] Sandbox claimed for thread {request.thread_id} "
@@ -428,7 +477,7 @@ def _download_files_from_proxy(
     return saved_paths
 
 
-@app.post("/execute")
+@app.post("/execute", dependencies=[Depends(verify_sandbox_auth)])
 async def execute(request: ExecuteRequest):
     """
     Execute an investigation agent with the given prompt (streaming SSE).
@@ -553,7 +602,7 @@ async def execute(request: ExecuteRequest):
     )
 
 
-@app.post("/interrupt")
+@app.post("/interrupt", dependencies=[Depends(verify_sandbox_auth)])
 async def interrupt(request: InterruptRequest):
     """
     Interrupt the current execution and stop.
@@ -607,7 +656,7 @@ async def interrupt(request: InterruptRequest):
     )
 
 
-@app.post("/answer")
+@app.post("/answer", dependencies=[Depends(verify_sandbox_auth)])
 async def answer_question(request: AnswerRequest):
     """
     Receive answer to AskUserQuestion from main server.
@@ -630,7 +679,7 @@ async def answer_question(request: AnswerRequest):
         raise HTTPException(400, f"Failed to provide answer: {str(e)}")
 
 
-@app.post("/cleanup")
+@app.post("/cleanup", dependencies=[Depends(verify_sandbox_auth)])
 async def cleanup_session(thread_id: str):
     """
     Manually cleanup a session (for testing/debugging).
