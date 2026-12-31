@@ -348,6 +348,62 @@ def get_latest_sdk_session(
     return LatestSdkSessionResponse(sdk_session_id=sid)
 
 
+class HasSdkSessionResponse(BaseModel):
+    exists: bool
+
+
+@router.get("/agent-runs/has-sdk-session", response_model=HasSdkSessionResponse)
+def has_sdk_session(
+    correlation_id: str,
+    org_id: str,
+    team_node_id: str,
+    sdk_session_id: str,
+    session: Session = Depends(get_db),
+    service: str = Depends(require_internal_service),
+):
+    """Whether a run of this tenant thread produced the SDK session."""
+    return HasSdkSessionResponse(
+        exists=repository.has_sdk_session(
+            session,
+            correlation_id=correlation_id,
+            org_id=org_id,
+            team_node_id=team_node_id,
+            sdk_session_id=sdk_session_id,
+        )
+    )
+
+
+class ClaimThreadRequest(BaseModel):
+    thread_id: str = Field(min_length=1, max_length=255)
+    org_id: str = Field(min_length=1, max_length=64)
+    team_node_id: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/agent-threads/claim")
+def claim_agent_thread(
+    request: ClaimThreadRequest,
+    session: Session = Depends(get_db),
+    service: str = Depends(require_internal_service),
+):
+    """Make the team the owner of a thread. 409 when another team already is."""
+    owned = repository.claim_agent_thread(
+        session,
+        thread_id=request.thread_id,
+        org_id=request.org_id,
+        team_node_id=request.team_node_id,
+    )
+    session.commit()
+    if not owned:
+        logger.warning(
+            "agent_thread_claim_denied",
+            thread_id=request.thread_id,
+            org_id=request.org_id,
+            team_node_id=request.team_node_id,
+        )
+        raise HTTPException(status_code=409, detail="Thread belongs to another team")
+    return {"success": True}  # pragma: allowlist secret
+
+
 # ==================== Stale Run Cleanup ====================
 
 

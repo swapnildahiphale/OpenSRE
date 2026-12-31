@@ -3,8 +3,8 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-import simple_mode_auth as sma
 import server_simple
+import simple_mode_auth as sma
 from fastapi.testclient import TestClient
 
 

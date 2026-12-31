@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import logging
 import os
 import sys
 from pathlib import Path
@@ -21,8 +20,6 @@ _SRE_AGENT_ROOT = _find_sre_agent_root()
 if str(_SRE_AGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(_SRE_AGENT_ROOT))
 
-logger = logging.getLogger(__name__)
-
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -31,58 +28,32 @@ def main() -> int:
     ap.add_argument("--exclude-correlation-id", default=None)
     args = ap.parse_args()
 
-    org = os.getenv("OPENSRE_TENANT_ID", "local")
-    team = os.getenv("OPENSRE_TEAM_ID", "default")
     exclude = args.exclude_correlation_id or os.getenv("OPENSRE_CORRELATION_ID")
 
     try:
-        from memory.extraction import extract_investigation
-        from memory.retrieval import EpisodeRetriever
-        from memory.store import EpisodeStore
-        from memory.strategy import StrategyGenerator
+        from session_client import call_session, in_session
 
-        hits = EpisodeRetriever().search(
-            args.query,
-            org_id=org,
-            team_node_id=team,
-            exclude_correlation_id=exclude,
-            k=args.limit,
-        )
-        logger.info("[MEMORY-SEARCH] query=%r hits=%d", args.query, len(hits))
-
-        episodes = [
-            {
-                "correlation_id": h.episode.correlation_id,
-                "issue_type": h.episode.issue_type,
-                "root_cause": h.episode.root_cause,
-                "resolved": h.episode.resolved,
-                "summary": h.episode.summary,
-                "skills_used": h.episode.skills_used,
-                "services": h.services,
-                "score": round(h.score, 4),
-            }
-            for h in hits
-        ]
-
-        strategy = ""
-        if len(hits) >= 2:
-            ext = extract_investigation(args.query, "", [])
-            strategy = StrategyGenerator(store=EpisodeStore()).get_or_generate(
-                org,
-                team,
-                ext.issue_type,
-                ext.components,
-                hits,
-            )
-
-        print(
-            json.dumps(
+        if in_session():
+            result = call_session(
+                "POST",
+                "/memory/search",
                 {
-                    "success": True,
-                    "result": {"episodes": episodes, "strategy": strategy},
-                }
+                    "query": args.query,
+                    "limit": args.limit,
+                    "exclude_correlation_id": exclude,
+                },
             )
-        )
+        else:
+            from memory.search import search_memory
+
+            result = search_memory(
+                args.query,
+                org_id=os.getenv("OPENSRE_TENANT_ID", "default"),  # pragma: allowlist secret
+                team_node_id=os.getenv("OPENSRE_TEAM_ID", "default"),  # pragma: allowlist secret
+                exclude_correlation_id=exclude,
+                limit=args.limit,
+            )
+        print(json.dumps({"success": True, "result": result}))  # pragma: allowlist secret
         return 0
     except Exception as e:
         print(json.dumps({"success": False, "error": str(e)}))

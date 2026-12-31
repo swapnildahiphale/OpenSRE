@@ -4,6 +4,8 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { ChevronDown, Pencil, RotateCw, Trash2, X } from 'lucide-react';
 import { clsx } from 'clsx';
 import MarkdownFallback from '@/components/MarkdownFallback';
+import { MemoryError } from '@/components/MemoryError';
+import { fetchMemory, memoryErrorMessage } from '@/lib/fetchMemory';
 import { Button, Chip, EmptyState, Skeleton, listRowHoverClass } from '@/components/ui-flow';
 
 interface Strategy {
@@ -45,17 +47,17 @@ export default function StrategiesPage() {
   const [editDraft, setEditDraft] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/memory/strategies')
-      .then((r) => r.json())
+    fetchMemory('strategies')
       .then((data) => {
-        if (!cancelled) setAllStrategies(data.strategies || []);
+        if (!cancelled) setAllStrategies(data.strategies);
       })
-      .catch(() => {
-        if (!cancelled) setAllStrategies([]);
+      .catch((e) => {
+        if (!cancelled) setLoadError(memoryErrorMessage(e));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -67,10 +69,12 @@ export default function StrategiesPage() {
 
   const fetchStrategies = useCallback(() => {
     setRefreshing(true);
-    fetch('/api/memory/strategies')
-      .then((r) => r.json())
-      .then((data) => setAllStrategies(data.strategies || []))
-      .catch(() => setAllStrategies([]))
+    fetchMemory('strategies')
+      .then((data) => {
+        setAllStrategies(data.strategies);
+        setLoadError(null);
+      })
+      .catch((e) => setLoadError(memoryErrorMessage(e)))
       .finally(() => setRefreshing(false));
   }, []);
 
@@ -242,6 +246,8 @@ export default function StrategiesPage() {
       />
     );
   }
+
+  if (loadError) return <MemoryError message={loadError} />;
 
   return (
     <div className="grid grid-cols-12 gap-10">

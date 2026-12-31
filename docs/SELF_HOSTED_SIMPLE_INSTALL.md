@@ -107,7 +107,21 @@ For external RDS, use chart defaults (`hookEnabled: true`) — see the Migration
 | **Slack / Teams bots** | `INVESTIGATE_AUTH_TOKEN`; the chart reads it from the same Secret as the agent. |
 | **Scripts / curl** | `INVESTIGATE_AUTH_TOKEN` **or** a team token from config-service. |
 
-Optional rate limits (chart values `services.agent.simpleModeAuth.rateLimits`, or env `SIMPLE_MODE_*`) apply to `POST /investigate` and `POST /memory/search`.
+Simple mode supports **one team per deployment**; [SECURITY.md](../SECURITY.md#one-team-per-deployment) lists what is and is not separated between teams. Set `services.agent.simpleModeAuth.singleTeam: true` to refuse every team but the one in `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID` with **HTTP 403**. <!-- pragma: allowlist secret -->
+
+Limits per team (chart values `services.agent.simpleModeAuth.rateLimits`, or env `SIMPLE_MODE_*`) apply to new and follow-up investigations, memory search and re-extraction, messages to a running investigation and answers, and to the number of running investigations. A refused request gets **HTTP 429** with `Retry-After`.
+
+### Integration credentials
+
+The agent's shell gets no credentials by default. List the variables your skills need in `services.agent.simpleModeAuth.shellEnvAllow` (env `AGENT_CHILD_ENV_ALLOW`); the agent logs the names it withholds at startup. Hosts, regions and project names are passed without listing. <!-- pragma: allowlist secret -->
+
+### Upgrading to per-team isolation
+
+1. Upgrade config-service first: it adds the `agent_threads` table. A new agent with an old config-service answers **HTTP 503** to investigations.
+2. Set `shellEnvAllow`, then upgrade the agent. It re-keys episodes in Neo4j per team at startup. <!-- pragma: allowlist secret -->
+3. Upgrade the Teams bot and the web UI. An older Teams bot gets **HTTP 400** for conversations whose ID is longer than 128 characters.
+
+Threads keep their owner and their memory. A conversation from before the upgrade continues without the agent's earlier context.
 
 Investigation wall-clock limits (chart `services.agent.simpleModeAuth.investigationTimeout`, or env on the agent): **`AGENT_TIMEOUT_SECONDS`** ([REDACTED] 600) and **`AGENT_TURN_TIMEOUT_GRACE_SECONDS`** ([REDACTED] 30). The grace period is a simple-mode backstop: if a turn hangs past the primary timeout, the agent finalizes the config-service run as `timeout` and streams an error instead of leaving status `running`.
 

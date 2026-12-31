@@ -109,7 +109,7 @@ def finalize_investigation(
         if not result_text or len(result_text.strip()) < _MIN_RESULT_LEN:
             logger.info("[MEMORY-SKIP] result too short for corr=%s", correlation_id)
             return
-        prior = _store.get_by_correlation(correlation_id)
+        prior = _store.get_by_correlation(correlation_id, org_id, team_node_id)
         ext = extract_investigation(prompt, result_text, tool_calls, prior=prior)
         now = datetime.now(timezone.utc).isoformat()
 

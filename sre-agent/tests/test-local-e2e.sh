@@ -4,7 +4,8 @@
 
 set -e
 
-: "${INVESTIGATE_AUTH_TOKEN:?export the same INVESTIGATE_AUTH_TOKEN the agent uses}"
+# A team token, or the deployment's INVESTIGATE_AUTH_TOKEN.
+AGENT_TOKEN="${AGENT_TOKEN:-${INVESTIGATE_AUTH_TOKEN:?set AGENT_TOKEN or INVESTIGATE_AUTH_TOKEN}}"
 
 echo "🧪 OpenSRE E2E Test Suite"
 echo "=============================="
@@ -58,7 +59,7 @@ echo ""
 echo "Test 1: New Investigation"
 echo "-------------------------"
 RESPONSE=$(curl -s -X POST http://localhost:8000/investigate \
-    -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
+    -H "Authorization: Bearer $AGENT_TOKEN" \
     -H "Content-Type: application/json" \
     -d '{"prompt": "What is 12 + 8?"}')
 
@@ -100,7 +101,7 @@ echo "----------------------------------"
 SANDBOX_CREATED=$(kubectl get sandbox "$SANDBOX_NAME" -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null)
 
 RESPONSE=$(curl -s -X POST http://localhost:8000/investigate \
-    -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
+    -H "Authorization: Bearer $AGENT_TOKEN" \
     -H "Content-Type: application/json" \
     -d "{\"prompt\": \"What is 50 / 5?\", \"thread_id\": \"$THREAD_ID\"}")
 
@@ -127,7 +128,7 @@ sleep 2
 echo "Test 3: Concurrent Investigation"
 echo "---------------------------------"
 RESPONSE=$(curl -s -X POST http://localhost:8000/investigate \
-    -H "Authorization: Bearer $INVESTIGATE_AUTH_TOKEN" \
+    -H "Authorization: Bearer $AGENT_TOKEN" \
     -H "Content-Type: application/json" \
     -d '{"prompt": "What is 7 * 3?"}')
 

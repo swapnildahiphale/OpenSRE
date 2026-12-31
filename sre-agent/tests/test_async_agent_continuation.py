@@ -323,3 +323,40 @@ def test_terminal_result_breaks_when_receive_messages_hangs():
         assert session.is_running is False
 
     asyncio.run(_run())
+
+
+def test_empty_result_for_an_orphaned_task_is_not_the_answer():
+    """After a resume, the CLI reports tasks its previous process left behind."""
+
+    async def _run():
+        session = InteractiveAgentSession("t-orphan")
+        session.client = MagicMock()
+
+        async def fake_query(prompt):
+            async for _ in prompt:
+                pass
+
+        async def fake_receive_messages():
+            yield TaskNotificationMessage(
+                subtype="task_notification",
+                data={},
+                task_id="from-previous-process",
+                status="stopped",
+                output_file="",
+                summary="No completion record was found",
+                uuid="n1",
+                session_id="sess-1",
+                tool_use_id=None,
+                usage=None,
+            )
+            yield _result(result="", num_turns=0)
+            yield _assistant("TANGERINE")
+            yield _result(result="TANGERINE")
+
+        session.client.query = AsyncMock(side_effect=fake_query)
+        session.client.receive_messages = MagicMock(side_effect=fake_receive_messages)
+
+        events = [e async for e in session.execute("which word?")]
+        assert [e.data["text"] for e in events if e.type == "result"] == ["TANGERINE"]
+
+    asyncio.run(_run())

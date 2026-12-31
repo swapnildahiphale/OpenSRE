@@ -74,17 +74,34 @@ Security issues in:
 
 > **⚠️ Simple-mode is for local development only.**
 
-`sre-agent/server_simple.py` (default via `make dev` / Docker image CMD) runs the agent in-process, without Kubernetes sandboxes, and with **no TLS, no rate limiting, and no request-body size caps** by design. This is intentional for a single-developer laptop workflow where the compose stack is not exposed beyond `localhost`.
+`sre-agent/server_simple.py` (default via `make dev` / Docker image CMD) runs the agent in one container, without Kubernetes sandboxes, and with **no TLS and no request-body size caps** by design. This is intentional for a single-developer laptop workflow where the compose stack is not exposed beyond `localhost`. <!-- pragma: allowlist secret -->
 
 ### What this means
 
 | Property | Simple-mode behaviour | Production expectation |
 |---|---|---|
 | Transport | Cleartext HTTP (port 8000) | TLS terminated at reverse proxy / ingress |
-| Rate limiting | None | Reverse proxy / ingress (e.g. nginx `limit_req`, Caddy, AWS ALB) |
+| Rate limiting | Per team and per process, in memory (`SIMPLE_MODE_*`); refused tokens per client address (a valid token is never blocked) | Also at the reverse proxy / ingress (e.g. nginx `limit_req`, Caddy, AWS ALB) |
 | Request body cap | None | Reverse proxy `client_max_body_size` / ALB max payload |
-| Concurrency | Unbounded asyncio tasks | Reverse proxy worker limits / API gateway throttling |
-| Process isolation | Shared process (no sandbox) | `server.py` + Kubernetes sandboxes |
+| Concurrency | 10 running investigations per team (`SIMPLE_MODE_MAX_CONCURRENT_INVESTIGATIONS`) | Reverse proxy worker limits / API gateway throttling |
+| Process isolation | One OS user for all sessions (no sandbox) | `server.py` + Kubernetes sandboxes |
+| Tenancy | **One team per deployment** | `server.py` + Kubernetes sandboxes |
+
+### One team per deployment
+
+The LLM runs shell commands, and a prompt or a log line it reads can steer them. Simple mode limits what those commands reach, but every session runs as the same OS user, so do not let teams that must not see each other's data share a simple-mode deployment.
+
+| | |
+|---|---|
+| **Enforced per team** | API access, threads (owner stored in config-service), workspaces, transcripts, episodic memory, rate limits. The identity comes from the verified login, never from the request. |
+| **Kept from the agent's shell** | The LLM key, database passwords, service secrets and team tokens. The shell gets a token for its own session that works only from inside the container and only until the session ends: after a hung turn, or `AGENT_SESSION_IDLE_SECONDS` (60) without a message. Commands for remote clusters go through the agent server, which checks that the cluster belongs to the session's org. Integration credentials are withheld unless listed in `AGENT_CHILD_ENV_ALLOW`. |
+| **Not separated** | A shell command can read other running sessions' processes (including their session tokens), workspaces under `/tmp/sessions`, transcripts, and mounted files such as `~/.aws` and `~/.kube`. It can also change the agent's code in `/app`. The knowledge graph and any credential in `AGENT_CHILD_ENV_ALLOW` are shared by all teams. |
+
+Separating these needs an OS user or a sandbox per session, which `server.py` with Kubernetes sandboxes provides.
+
+The agent logs a warning when a second team starts an investigation. `SIMPLE_MODE_SINGLE_TEAM=1` (chart: `simpleModeAuth.singleTeam`) refuses every team but `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID` with HTTP 403.
+
+The server's environment holds the secrets, and the kernel hides it from the shell. A command you start with `docker exec` or `kubectl exec` gets the same environment, and the shell can read it while your command runs. Do not add an `exec` probe to the agent for the same reason: the compose health check uses `/opt/opensre/healthcheck`, which the agent's user can run but not read, and the chart uses HTTP probes. To check a running container: `docker compose exec -T sre-agent /opt/opensre/healthcheck -q -fsS http://127.0.0.1:8000/health`.
 
 ### Recommended setup for self-hosters
 
@@ -94,7 +111,7 @@ If you expose OpenSRE on a network (VM, VPS, cloud instance), follow these steps
 
 2. **Terminate TLS at a reverse proxy** (nginx, Caddy, Traefik, AWS ALB, GCP Load Balancer, etc.) — do **not** run simple-mode directly on a public port. Simple-mode has no built-in TLS support.
 
-3. **Add rate limiting and body-size caps at the proxy layer** — see the [Hardening Checklist](#hardening-checklist) below.
+3. **Add body-size caps and per-IP rate limits at the proxy layer** — the built-in limits are per team and reset when the process restarts. See the [Hardening Checklist](#hardening-checklist) below.
 
 4. **Prefer `server.py` (Kubernetes sandbox mode) for any shared / production deployment** — it provides process isolation that simple-mode intentionally omits.
 
@@ -114,7 +131,7 @@ Use this checklist before exposing any OpenSRE deployment beyond a personal lapt
 ### Rate limiting
 
 - [ ] Per-IP request rate limited at the reverse proxy / API gateway (e.g. nginx `limit_req_zone`, Caddy `rate_limit`, AWS WAF rate-based rules).
-- [ ] `/investigate` (POST) endpoint rate limited more aggressively than read endpoints, as each call triggers an LLM completion.
+- [ ] `/investigate` (POST) limited (built in per team: `SIMPLE_MODE_INVESTIGATE_RATE_LIMIT`) more aggressively than read endpoints, as each call triggers an LLM completion.
 - [ ] Burst allowance tuned so legitimate interactive use is not impacted.
 
 ### Request body size caps

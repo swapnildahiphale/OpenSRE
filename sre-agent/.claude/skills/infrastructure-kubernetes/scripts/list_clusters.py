@@ -46,6 +46,15 @@ def list_kubeconfig_contexts():
 
 def list_gateway_clusters():
     """List the team's remote clusters. Returns (clusters, error)."""
+    if os.environ.get("OPENSRE_SESSION_URL"):
+        from k8s_gateway_client import call_agent_server
+
+        try:
+            clusters = call_agent_server("GET", "/k8s-clusters")
+        except RuntimeError as e:
+            return [], str(e)
+        return [{**c, "mode": "gateway (remote)"} for c in clusters], None
+
     import httpx
 
     config_url = os.environ.get("CONFIG_SERVICE_URL")

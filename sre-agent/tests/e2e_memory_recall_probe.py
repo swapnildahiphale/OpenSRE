@@ -12,6 +12,14 @@ API = "http://localhost:8001/investigate"
 TIMEOUT_S = 600
 
 
+def agent_token() -> str:
+    """A team token (AGENT_TOKEN) or the deployment's service token."""
+    token = os.getenv("AGENT_TOKEN") or os.getenv("INVESTIGATE_AUTH_TOKEN")
+    if not token:
+        sys.exit("Set AGENT_TOKEN or INVESTIGATE_AUTH_TOKEN")
+    return token
+
+
 def run_investigation(prompt: str, thread_id: str | None = None) -> dict:
     thread_id = thread_id or f"mem-e2e-{uuid.uuid4().hex[:8]}"
     body = json.dumps({"prompt": prompt, "thread_id": thread_id}).encode()
@@ -20,7 +28,7 @@ def run_investigation(prompt: str, thread_id: str | None = None) -> dict:
         data=body,
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {os.environ['INVESTIGATE_AUTH_TOKEN']}",
+            "Authorization": f"Bearer {agent_token()}",
         },
         method="POST",
     )

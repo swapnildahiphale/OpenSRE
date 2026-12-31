@@ -4,6 +4,8 @@ import { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Search } from 'lucide-react';
+import { MemoryError } from '@/components/MemoryError';
+import { fetchMemory, memoryErrorMessage } from '@/lib/fetchMemory';
 import { Button, Panel, Skeleton, listRowHoverClass } from '@/components/ui-flow';
 
 interface Component {
@@ -60,26 +62,28 @@ export default function MemorySearchPage() {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSearch = async (searchQuery?: string) => {
     const q = (searchQuery ?? query).trim();
     if (!q) return;
     setLoading(true);
     setSearched(true);
+    setError(null);
     try {
-      const resp = await fetch('/api/memory/search', {
+      const data = await fetchMemory('search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: q }),
       });
-      const data = await resp.json();
       let hits: SearchResult[] = data.results || [];
       if (issueTypeFilter) {
         const needle = issueTypeFilter.toLowerCase();
         hits = hits.filter((h) => (h.issue_type || '').toLowerCase().includes(needle));
       }
       setResults(hits);
-    } catch {
+    } catch (e) {
+      setError(memoryErrorMessage(e));
       setResults([]);
     } finally {
       setLoading(false);
@@ -193,7 +197,9 @@ export default function MemorySearchPage() {
           </>
         )}
 
-        {searched && !loading && sortedResults.length === 0 && (
+        {error && <MemoryError message={error} />}
+
+        {searched && !loading && !error && sortedResults.length === 0 && (
           <Panel className="rounded-[1.5rem] p-8 text-center shadow-[0_12px_30px_-12px_rgba(15,23,42,0.06)]">
             <p className="text-slate-700 font-medium mb-2">No similar investigations found</p>
             <p className="text-sm text-slate-500 mb-3">

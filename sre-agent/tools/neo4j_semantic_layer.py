@@ -17,6 +17,7 @@ from memory.neo4j_conn import (
     NEO4J_USERNAME,
     get_driver,
 )
+from runtime_secrets import get_secret
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ class KubernetesGraphTools:
             try:
                 from openai import OpenAI
 
-                self.openai_client = OpenAI()
+                self.openai_client = OpenAI(api_key=get_secret("OPENAI_API_KEY") or None)
             except Exception as e:
                 logger.warning(f"Could not initialize OpenAI client: {str(e)}")
 

@@ -203,14 +203,14 @@ class TestInitObservability:
                 assert agent._observability_backend == "none"
 
     def test_init_langfuse_wires_client_and_propagate_attributes(self):
-        """v4 uses get_client/propagate_attributes; both must land on module state.
+        """v4 uses Langfuse/propagate_attributes; both must land on module state.
 
         A missing `global` once left propagate_attributes None, so the turn
         wrapper silently skipped export.
         """
         import agent
 
-        mock_get_client = MagicMock()
+        mock_langfuse = MagicMock()
         mock_propagate = MagicMock()
 
         with patch.dict(
@@ -227,7 +227,7 @@ class TestInitObservability:
                 "sys.modules",
                 {
                     "langfuse": MagicMock(
-                        get_client=mock_get_client,
+                        Langfuse=mock_langfuse,
                         propagate_attributes=mock_propagate,
                     )
                 },
@@ -239,7 +239,7 @@ class TestInitObservability:
                 assert agent._observability_initialized is True
                 assert agent._langfuse_client is not None
                 assert agent._langfuse_propagate_attributes is mock_propagate
-                mock_get_client.assert_called_once()
+                mock_langfuse.assert_called_once_with(secret_key="sk-test")
 
     def test_init_langfuse_import_failure_falls_back_to_none(self):
         import agent

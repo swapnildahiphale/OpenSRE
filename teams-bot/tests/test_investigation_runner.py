@@ -1,3 +1,4 @@
+import re
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -445,3 +446,12 @@ async def test_run_started_immediate_progress_leaves_throttle_for_thought():
     assert any(
         "Checking pods" in u for u in updates
     ), "expected thought progress update not swallowed by throttle"
+
+
+def test_long_conversation_ids_stay_unique_and_fit_the_agent_limit():
+    base = "a:" + "x" * 200
+    first, second = sanitize_thread_id(base + "1"), sanitize_thread_id(base + "2")
+    assert first != second
+    for thread_id in (first, second):
+        assert re.fullmatch(r"[A-Za-z0-9_-]{1,128}", thread_id)
+    assert sanitize_thread_id("19:Abc@thread.v2") == "teams-19-abc-thread-v2"

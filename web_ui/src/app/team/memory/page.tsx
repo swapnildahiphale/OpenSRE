@@ -4,6 +4,8 @@ import { useState, useEffect, FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Search } from 'lucide-react';
+import { MemoryError } from '@/components/MemoryError';
+import { fetchMemory, memoryErrorMessage } from '@/lib/fetchMemory';
 import { formatRelativeTime } from '@/lib/formatRelativeTime';
 import { Panel, Skeleton, listRowHoverClass } from '@/components/ui-flow';
 
@@ -72,15 +74,15 @@ function ResolutionPill({ resolved }: { resolved: boolean }) {
 export default function MemoryPage() {
   const router = useRouter();
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [issueTypeVisibleCount, setIssueTypeVisibleCount] = useState(ISSUE_TYPE_INITIAL);
 
   useEffect(() => {
-    fetch('/api/memory/overview')
-      .then((r) => r.json())
+    fetchMemory('overview')
       .then(setOverview)
-      .catch(() => setOverview(null))
+      .catch((e) => setError(memoryErrorMessage(e)))
       .finally(() => setLoading(false));
   }, []);
 
@@ -106,6 +108,8 @@ export default function MemoryPage() {
       </div>
     );
   }
+
+  if (error) return <MemoryError message={error} />;
 
   const data = overview ?? {
     total_episodes: 0,

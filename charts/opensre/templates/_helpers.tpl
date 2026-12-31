@@ -9,7 +9,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- end -}}
 
 {{/*
-Per-process rate limits for server_simple.py (ignored by server.py / sandbox mode).
+Per-process limits for server_simple.py, per team (ignored by server.py / sandbox mode).
 */}}
 {{- define "opensre.simpleModeRateLimitEnv" -}}
 {{- $rl := .Values.services.agent.simpleModeAuth.rateLimits -}}
@@ -17,8 +17,27 @@ Per-process rate limits for server_simple.py (ignored by server.py / sandbox mod
   value: {{ $rl.investigatePerMinute | quote }}
 - name: SIMPLE_MODE_MEMORY_SEARCH_RATE_LIMIT
   value: {{ $rl.memorySearchPerMinute | quote }}
+- name: SIMPLE_MODE_MESSAGE_RATE_LIMIT
+  value: {{ $rl.messagesPerMinute | quote }}
 - name: SIMPLE_MODE_RATE_LIMIT_WINDOW_SECONDS
   value: {{ $rl.windowSeconds | quote }}
+- name: SIMPLE_MODE_MAX_CONCURRENT_INVESTIGATIONS
+  value: {{ $rl.maxConcurrentInvestigations | quote }}
+{{- end -}}
+
+{{/*
+What the agent's shell may use beyond its session (server_simple.py only).
+*/}}
+{{- define "opensre.simpleModeScopeEnv" -}}
+{{- $auth := .Values.services.agent.simpleModeAuth -}}
+- name: AGENT_CHILD_ENV_ALLOW
+  value: {{ join "," $auth.shellEnvAllow | quote }}
+- name: ALLOWED_DOWNLOAD_HOSTS
+  value: {{ join "," $auth.allowedDownloadHosts | quote }}
+- name: SIMPLE_MODE_SINGLE_TEAM
+  value: {{ $auth.singleTeam | quote }}
+- name: AGENT_SESSION_IDLE_SECONDS
+  value: {{ $auth.sessionIdleSeconds | quote }}
 {{- end -}}
 
 {{/*

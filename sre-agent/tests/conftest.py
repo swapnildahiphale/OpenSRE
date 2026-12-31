@@ -7,7 +7,6 @@ import os
 import sys
 
 import pytest
-
 import simple_mode_auth as sma
 
 # Never export telemetry from the test suite.
@@ -26,7 +25,6 @@ _TEMPLATE_PATH = os.path.join(
 )
 
 TEST_INVESTIGATE_TOKEN = "test-investigate-token"
-_PYTEST_AUTOUSE = 1
 
 
 @pytest.fixture
@@ -46,7 +44,7 @@ def sample_team_config():
     )
 
 
-@pytest.fixture(autouse=_PYTEST_AUTOUSE)
+@pytest.fixture(autouse=True)  # pragma: allowlist secret
 def simple_mode_investigate_token(monkeypatch):
     monkeypatch.setenv("INVESTIGATE_AUTH_TOKEN", TEST_INVESTIGATE_TOKEN)
 
@@ -62,15 +60,38 @@ def service_auth_headers():
     return {"Authorization": f"Bearer {TEST_INVESTIGATE_TOKEN}"}
 
 
-@pytest.fixture(autouse=_PYTEST_AUTOUSE)
+@pytest.fixture(autouse=True)  # pragma: allowlist secret
 def reset_simple_mode_rate_limiters():
     import server_simple
 
     server_simple._investigate_rate_limiter = sma.build_investigate_rate_limiter()
     server_simple._memory_search_rate_limiter = sma.build_memory_search_rate_limiter()
+    server_simple._message_rate_limiter = sma.build_message_rate_limiter()
+    server_simple._investigation_slots = sma.build_investigation_slots()
+    sma._failed_logins.clear()
+    sma._auth_cache.clear()
 
 
-@pytest.fixture(autouse=_PYTEST_AUTOUSE)
+@pytest.fixture(autouse=True)  # pragma: allowlist secret
+def thread_owners(monkeypatch):
+    """Thread ownership without a live config-service."""
+    import server_simple
+    from fastapi import HTTPException
+
+    owners = {}
+
+    def claim(thread_id, org_id, team_node_id):
+        if owners.setdefault(thread_id, (org_id, team_node_id)) != (  # pragma: allowlist secret
+            org_id,
+            team_node_id,
+        ):
+            raise HTTPException(403, "Thread belongs to another team")
+
+    monkeypatch.setattr(server_simple, "_claim_thread", claim)
+    return owners
+
+
+@pytest.fixture(autouse=True)  # pragma: allowlist secret
 def reset_simple_mode_thread_maps():
     import server_simple
 
@@ -81,7 +102,7 @@ def reset_simple_mode_thread_maps():
     server_simple._team_token_by_thread.clear()
 
 
-@pytest.fixture(autouse=_PYTEST_AUTOUSE)
+@pytest.fixture(autouse=True)  # pragma: allowlist secret
 def mock_team_token_auth_me(monkeypatch):
     """Let team-token tests pass middleware without a live config-service."""
 

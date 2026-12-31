@@ -518,9 +518,7 @@ e2e-token:
 		echo ""; \
 		echo "Team token: $$TOKEN"; \
 		echo ""; \
-		echo "To login via web UI, open http://localhost:$(WEB_UI_PORT)"; \
-		echo "and run in browser console:"; \
-		echo "  fetch('/api/session/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:'$$TOKEN'})})"; \
+		echo "Paste it into the sign-in page of the web console (port $(WEB_UI_PORT))."; \
 	else \
 		echo "Failed to generate token. Is config-service running?"; \
 	fi

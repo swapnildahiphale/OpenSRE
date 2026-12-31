@@ -17,11 +17,6 @@ def test_investigate_stores_team_token_for_thread(monkeypatch):
     monkeypatch.setattr(server_simple, "_background_tasks", {})
     monkeypatch.setattr(server_simple, "_message_queues", {})
     monkeypatch.setattr(server_simple, "_response_queues", {})
-    monkeypatch.setattr(
-        server_simple,
-        "_resolve_team_identity",
-        lambda _t: ("pilot", "SRE"),
-    )
 
     client = TestClient(server_simple.app)
     with patch.object(
@@ -165,46 +160,6 @@ def test_memory_stats_resolves_tenancy_from_request_header(monkeypatch):
     assert cypher_params["team"] == "SRE"
 
 
-def test_resolve_team_identity_calls_auth_me(monkeypatch):
-    monkeypatch.setenv("OPENSRE_TENANT_ID", "local")
-    monkeypatch.setenv("OPENSRE_TEAM_ID", "default")
-    import server_simple
-
-    captured = {}
-
-    def fake_get(url, headers=None, timeout=None):
-        captured["url"] = url
-        captured["headers"] = headers
-        resp = MagicMock()
-        resp.raise_for_status = MagicMock()
-        resp.json.return_value = {"org_id": "pilot", "team_node_id": "SRE"}
-        return resp
-
-    with patch.object(server_simple.httpx, "get", side_effect=fake_get):
-        org_id, team_node_id = server_simple._resolve_team_identity("my-token")
-
-    assert org_id == "pilot"
-    assert team_node_id == "SRE"
-    assert captured["url"].endswith("/api/v1/auth/me")
-    assert captured["headers"]["Authorization"] == "Bearer my-token"
-
-
-def test_resolve_team_identity_falls_back_on_failure(monkeypatch):
-    monkeypatch.setenv("OPENSRE_TENANT_ID", "local")
-    monkeypatch.setenv("OPENSRE_TEAM_ID", "default")
-    import server_simple
-
-    with patch.object(
-        server_simple.httpx,
-        "get",
-        side_effect=Exception("auth/me unavailable"),
-    ):
-        org_id, team_node_id = server_simple._resolve_team_identity("bad-token")
-
-    assert org_id == "local"
-    assert team_node_id == "default"
-
-
 def test_finalize_investigation_strips_fence_and_attaches_structured_report(
     monkeypatch,
 ):
@@ -245,18 +200,6 @@ def test_normalize_trigger_actor():
     assert server_simple._normalize_trigger_actor("   ") is None
     assert server_simple._normalize_trigger_actor("  Jane Doe  ") == "Jane Doe"
     assert server_simple._normalize_trigger_actor("x" * 200) == "x" * 128
-
-
-def test_actor_from_auth_me_prefers_name():
-    import server_simple
-
-    assert (
-        server_simple._actor_from_auth_me({"name": "Jane", "email": "j@x.com"})
-        == "Jane"
-    )
-    assert server_simple._actor_from_auth_me({"email": "j@x.com"}) == "j@x.com"
-    assert server_simple._actor_from_auth_me({}) is None
-    assert server_simple._actor_from_auth_me({"name": "  "}) is None
 
 
 def test_create_agent_run_uses_per_thread_actor(monkeypatch):
@@ -318,21 +261,6 @@ def test_investigate_explicit_trigger_actor_wins(monkeypatch):
     monkeypatch.setattr(server_simple, "_response_queues", {})
     monkeypatch.setattr(server_simple, "_team_identity_by_thread", {})
     monkeypatch.setattr(server_simple, "_trigger_actor_by_thread", {})
-    monkeypatch.setattr(
-        server_simple,
-        "_resolve_team_identity",
-        lambda _t: ("pilot", "SRE"),
-    )
-    monkeypatch.setattr(
-        server_simple,
-        "_actor_from_auth_me",
-        lambda _d: "Service Token User",
-    )
-    monkeypatch.setattr(
-        server_simple,
-        "_fetch_auth_me",
-        lambda _t: {"name": "Service Token User", "email": "bot@example.com"},
-    )
 
     client = TestClient(server_simple.app)
     with patch.object(
@@ -352,7 +280,7 @@ def test_investigate_explicit_trigger_actor_wins(monkeypatch):
     assert server_simple._trigger_actor_by_thread["thread-teams-actor"] == "Jane Doe"
 
 
-def test_investigate_infers_actor_from_auth_me(monkeypatch):
+def test_investigate_infers_actor_from_verified_login(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     import server_simple
 
@@ -365,16 +293,6 @@ def test_investigate_infers_actor_from_auth_me(monkeypatch):
     monkeypatch.setattr(server_simple, "_response_queues", {})
     monkeypatch.setattr(server_simple, "_team_identity_by_thread", {})
     monkeypatch.setattr(server_simple, "_trigger_actor_by_thread", {})
-    monkeypatch.setattr(
-        server_simple,
-        "_resolve_team_identity",
-        lambda _t: ("pilot", "SRE"),
-    )
-    monkeypatch.setattr(
-        server_simple,
-        "_fetch_auth_me",
-        lambda _t: {"name": "Jane Doe", "email": "jane@example.com"},
-    )
 
     client = TestClient(server_simple.app)
     with patch.object(
@@ -404,12 +322,6 @@ def test_investigate_empty_actor_clears_thread(monkeypatch):
     monkeypatch.setattr(
         server_simple, "_trigger_actor_by_thread", {"thread-clear-actor": "Old"}
     )
-    monkeypatch.setattr(
-        server_simple,
-        "_resolve_team_identity",
-        lambda _t: ("pilot", "SRE"),
-    )
-    monkeypatch.setattr(server_simple, "_fetch_auth_me", lambda _t: {})
 
     client = TestClient(server_simple.app)
     with patch.object(

@@ -40,6 +40,27 @@ def _gateway_internal_headers(*, content_type: bool = False) -> dict[str, str]: 
     return headers
 
 
+def call_agent_server(method: str, path: str, body: dict | None = None, timeout: float = 15.0):
+    """Simple mode: the agent server holds the secret and checks the session's team."""
+    try:
+        response = httpx.request(
+            method,
+            f"{os.environ['OPENSRE_SESSION_URL']}{path}",
+            json=body,
+            headers={
+                "Authorization": f"Bearer {os.environ.get('OPENSRE_SESSION_TOKEN', '')}"
+            },
+            timeout=timeout,
+            trust_env=False,
+        )
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise RuntimeError(f"agent server request failed: {type(e).__name__}") from e
+    if response.is_error:
+        raise RuntimeError(payload.get("detail") or f"HTTP {response.status_code}")
+    return payload["result"]
+
+
 def is_gateway_mode(cluster_id: str | None) -> bool:
     """Check if we should route through the k8s-gateway."""
     if cluster_id and not os.getenv("K8S_GATEWAY_URL"):
@@ -72,6 +93,17 @@ def execute_command(
     Raises:
         RuntimeError: On gateway errors (cluster not connected, timeout, etc.).
     """
+    if os.environ.get("OPENSRE_SESSION_URL"):
+        body = {
+            "cluster_id": cluster_id,
+            "command": command,
+            "params": params,
+            "timeout": timeout,
+        }
+        return call_agent_server(
+            "POST", "/k8s-gateway/execute", body, timeout=timeout + 10.0
+        )
+
     gateway_url = os.environ["K8S_GATEWAY_URL"]
     org_id = os.environ.get("OPENSRE_TENANT_ID", "")
 
@@ -115,42 +147,6 @@ def execute_command(
         )
 
     return data["result"]
-
-
-def list_connected_clusters() -> list[dict]:
-    """List clusters connected to the k8s-gateway for the current team.
-
-    Returns:
-        List of cluster connection info dicts.
-    """
-    gateway_url = os.environ.get("K8S_GATEWAY_URL")
-    if not gateway_url:
-        return []
-
-    org_id = os.environ.get("OPENSRE_TENANT_ID", "")
-    url = f"{gateway_url.rstrip('/')}/internal/clusters"
-    params = {}
-    if org_id:
-        params["org_id"] = org_id
-
-    try:
-        with httpx.Client(timeout=10.0) as client:
-            response = client.get(
-                url,
-                headers=_gateway_internal_headers(),  # pragma: allowlist secret
-                params=params,
-            )
-        if response.status_code >= 400:
-            print(
-                f"Warning: k8s-gateway returned {response.status_code}",
-                file=sys.stderr,
-            )
-            return []
-        data = response.json()
-        return data.get("clusters", [])
-    except Exception as e:
-        print(f"Warning: cannot reach k8s-gateway: {e}", file=sys.stderr)
-        return []
 
 
 def add_cluster_id_arg(parser) -> None:

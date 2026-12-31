@@ -45,7 +45,7 @@ OpenSRE is an open-source AI SRE agent that automatically investigates productio
 ## Quick Start
 
 > **⚠️ Local-dev mode — not for production exposure.**
-> `make dev` starts the agent in **simple-mode** (cleartext HTTP, no rate limiting, no sandbox isolation). It is designed for use on `localhost` only. Before exposing OpenSRE on any network, read the [Simple-Mode / Local-Dev Security Posture](SECURITY.md#simple-mode--local-dev-security-posture) and [Hardening Checklist](SECURITY.md#hardening-checklist) in [SECURITY.md](SECURITY.md).
+> `make dev` starts the agent in **simple-mode** (cleartext HTTP, no sandbox isolation). It is designed for use on `localhost` only, by **one team**: teams of one deployment are kept apart by the API, but not from a hostile command that the agent runs. Before exposing OpenSRE on any network, read the [Simple-Mode / Local-Dev Security Posture](SECURITY.md#simple-mode--local-dev-security-posture) and [Hardening Checklist](SECURITY.md#hardening-checklist) in [SECURITY.md](SECURITY.md). <!-- pragma: allowlist secret -->
 
 ```bash
 git clone https://github.com/swapnildahiphale/OpenSRE.git
@@ -55,7 +55,7 @@ cp .env.example .env
 make dev
 ```
 
-Requires **Docker Desktop** (or equivalent) running. `make dev` creates the external data volumes if they are missing, generates this stack's secrets in `.env`, then starts Postgres, config-service, Neo4j, sre-agent, and the web console. Migrations run automatically. Every port is published on `127.0.0.1` only. Open **http://localhost:3002** and paste the admin token shown in the terminal to sign in. (LiteLLM is an optional `--profile litellm` add-on.) <!-- pragma: allowlist secret -->
+Requires **Docker Desktop** (or equivalent) running. `make dev` creates the external data volumes if they are missing, generates this stack's secrets in `.env`, then starts Postgres, config-service, Neo4j, sre-agent, and the web console. Migrations run automatically. Every port is published on `127.0.0.1` only. Open **http://localhost:3002** and paste the admin token shown in the terminal to sign in as admin. Investigations need a **team token**: run `make e2e-token`, or issue one in **Org Tree** → a team → **Tokens**, and sign in with it. (LiteLLM is an optional `--profile litellm` add-on.) <!-- pragma: allowlist secret -->
 
 > **[Full setup guide](https://www.opensre.in/docs/quick-start)** · **[Entra SSO](https://www.opensre.in/docs/sso)** · **[Slack integration](https://www.opensre.in/docs/integrations)** · **[Configuration](https://www.opensre.in/docs/configuration)**
 

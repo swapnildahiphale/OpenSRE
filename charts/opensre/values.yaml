@@ -335,7 +335,20 @@ services:
       rateLimits:
         investigatePerMinute: 30
         memorySearchPerMinute: 60
+        # Messages to a running investigation, and answers to its questions.
+        messagesPerMinute: 60
         windowSeconds: 60
+        maxConcurrentInvestigations: 10
+      # Integration credentials the agent's shell may read, by variable name, e.g.
+      # [DATADOG_API_KEY, DATADOG_APP_KEY, VERCEL_TOKEN]. Every team's
+      # investigations can read the ones listed. Platform secrets are refused.
+      shellEnvAllow: []
+      # Hosts attachments may be downloaded from, besides Slack's.
+      allowedDownloadHosts: []
+      # Refuse every team but OPENSRE_TENANT_ID / OPENSRE_TEAM_ID with HTTP 403.
+      singleTeam: false
+      # An idle session ends after this time; the next message resumes it.
+      sessionIdleSeconds: 60
       # Wall-clock caps for server_simple.py (also read by agent.py receive_messages).
       investigationTimeout:
         agentTimeoutSeconds: 600

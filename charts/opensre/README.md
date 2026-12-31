@@ -60,12 +60,19 @@ Required for the self-hosted-simple profile and any deploy whose agent command i
 | Env | Where | Notes |
 |-----|--------|------|
 | `INVESTIGATE_AUTH_TOKEN` | Agent (**required**), slack-bot, teams-bot, orchestrator (if enabled) | Same value everywhere. ESO: `externalSecrets.contract.jwtSecret` (+ optional `investigateAuthTokenRemoteRefKey`). Self-hosted: key on `opensre-sre-agent-env`. |
-| `SIMPLE_MODE_*_RATE_LIMIT` | Agent only | From `services.agent.simpleModeAuth.rateLimits` in values (rendered by the chart). |
+| `SIMPLE_MODE_*` limits | Agent only | From `services.agent.simpleModeAuth.rateLimits` in values, per team. |
+| `AGENT_CHILD_ENV_ALLOW` | Agent only | From `simpleModeAuth.shellEnvAllow`: integration credentials the agent's shell may read. **Empty by default**, so list the ones your skills need (e.g. `DATADOG_API_KEY`, `VERCEL_TOKEN`). | <!-- pragma: allowlist secret -->
+| `SIMPLE_MODE_SINGLE_TEAM` | Agent only | From `simpleModeAuth.singleTeam` (default `false`): refuse every team but `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID`. | <!-- pragma: allowlist secret -->
+| `AGENT_SESSION_IDLE_SECONDS` | Agent only | From `simpleModeAuth.sessionIdleSeconds` (default 60): an idle session's process and token end; the next message resumes it. | <!-- pragma: allowlist secret -->
+| `K8S_GATEWAY_URL` | Agent | Set when `services.k8sGateway.enabled`. The agent server calls the gateway for a session, so the shell never holds `INTERNAL_SERVICE_SECRET`. |
+| `ALLOWED_DOWNLOAD_HOSTS` | Agent only | From `simpleModeAuth.allowedDownloadHosts`: attachment hosts besides Slack's. |
 | `AGENT_TIMEOUT_SECONDS` | Agent | Wall-clock turn cap (`services.agent.simpleModeAuth.investigationTimeout.agentTimeoutSeconds`, [REDACTED] 600). |
 | `AGENT_TURN_TIMEOUT_GRACE_SECONDS` | Agent | Extra simple-mode backstop after that cap so hung streams finalize the run (`investigationTimeout.turnTimeoutGraceSeconds`, [REDACTED] 30). |
 | Team token | Web UI session | Issued by config-service; not stored in Helm values. |
 
-If `INVESTIGATE_AUTH_TOKEN` is missing on the agent, startup logs an error and clients get **HTTP 503** (`Service authentication is not configured`).
+Simple mode supports **one team per deployment**: see [SECURITY.md](../../SECURITY.md#one-team-per-deployment).
+
+If `INVESTIGATE_AUTH_TOKEN` is missing on the agent, startup logs an error and clients get **HTTP 503** (`INVESTIGATE_AUTH_TOKEN is not set; generate one with: openssl rand -hex 32`).
 
 Configure the AWS Secrets Manager keys under `externalSecrets.contract.*` in `values.yaml`.
 

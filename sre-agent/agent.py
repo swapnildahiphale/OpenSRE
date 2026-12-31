@@ -33,6 +33,7 @@ import base64
 import functools
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -71,6 +72,7 @@ from events import (
     tool_start_event,
 )
 from message_queue import MESSAGE_QUEUE_DEBOUNCE_SECONDS, format_merged_messages
+from runtime_secrets import get_secret, positive_number
 from tool_output_sanitize import sanitize_tool_end_payload
 
 # Max image size to embed (5MB)
@@ -387,9 +389,9 @@ def _detect_observability_backend() -> str:
     if backend in ("laminar", "langfuse", "none"):
         return backend
     # Auto-detect from available credentials
-    if os.getenv("LMNR_PROJECT_API_KEY"):
+    if get_secret("LMNR_PROJECT_API_KEY"):
         return "laminar"
-    if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
+    if os.getenv("LANGFUSE_PUBLIC_KEY") and get_secret("LANGFUSE_SECRET_KEY"):
         return "langfuse"
     return "none"
 
@@ -426,7 +428,7 @@ def init_observability() -> None:
 
             _Laminar = Laminar
             _observe = observe
-            Laminar.initialize()
+            Laminar.initialize(project_api_key=get_secret("LMNR_PROJECT_API_KEY"))
             _observability_initialized = True
             print("[OBSERVABILITY] Laminar initialized (key present)")
         except Exception as e:
@@ -435,15 +437,14 @@ def init_observability() -> None:
 
     elif _observability_backend == "langfuse":
         try:
-            from langfuse import get_client, propagate_attributes
+            from langfuse import Langfuse, propagate_attributes
 
-            # The Langfuse v4 SDK reads its credentials from the environment.
-            # It prefers LANGFUSE_BASE_URL, but older OpenSRE deployments (and
+            # The Langfuse v4 SDK prefers LANGFUSE_BASE_URL, but older OpenSRE deployments (and
             # the Helm chart) set LANGFUSE_HOST — mirror whichever is present so
             # both keep working.
             host = _sync_langfuse_host_env()
 
-            _langfuse_client = get_client()
+            _langfuse_client = Langfuse(secret_key=get_secret("LANGFUSE_SECRET_KEY"))
             _langfuse_propagate_attributes = propagate_attributes
 
             # Note: we deliberately do NOT use
@@ -1032,13 +1033,13 @@ class InteractiveAgentSession:
         thread_id: str,
         team_config=None,
         resume: str | None = None,
-        env: dict[str, str] | None = None,
+        scope=None,
     ):
         self.thread_id = thread_id
+        # SessionScope in simple mode. None in a sandbox, which is isolated itself.
+        self.scope = scope
         self.team_config = team_config
         self.resume = resume
-        # For this session's CLI and shell only, on top of the server's environment.
-        self.env = env or {}
         # Captured from init SystemMessage (and ResultMessage as backup).
         self.session_id: str | None = None
 
@@ -1152,8 +1153,12 @@ class InteractiveAgentSession:
             cwd = "/app"
         else:
             # Simple mode - use per-thread workspace for multi-turn conversations
-            thread_workspace = f"/tmp/sessions/{self.thread_id}"
-            os.makedirs(thread_workspace, exist_ok=True)
+            if scope is not None:
+                thread_workspace = str(scope.workspace)
+                os.makedirs(scope.claude_config_dir, mode=0o700, exist_ok=True)  # pragma: allowlist secret
+            else:
+                thread_workspace = f"/tmp/sessions/{self.thread_id}"
+            os.makedirs(thread_workspace, mode=0o700, exist_ok=True)  # pragma: allowlist secret
 
             # Copy .claude/ skills to thread workspace if it doesn't exist yet
             import shutil
@@ -1287,7 +1292,6 @@ class InteractiveAgentSession:
 
         options_kwargs = dict(
             cwd=self._cwd,
-            env=self.env,
             allowed_tools=allowed_tools,
             permission_mode="acceptEdits",
             can_use_tool=self._can_use_tool_handler,
@@ -1311,6 +1315,11 @@ class InteractiveAgentSession:
             # as --resume (empty string and None both mean "no prior session").
             **({"resume": self.resume} if self.resume else {}),
         )
+        if self.scope is not None:
+            from session_scope import cli_wrapper
+
+            options_kwargs["cli_path"] = str(cli_wrapper())
+            options_kwargs["env"] = self.scope.cli_env()
 
         # Apply execution limits and model selection from root agent config
         if root_config:
@@ -1676,13 +1685,12 @@ class InteractiveAgentSession:
         # the streaming-input running total instead of a sum of every result.
         last_result_message = None
         last_llm_model = None
+        orphaned_task_reported = False
 
         # Timeout for receive_messages drain (10 minutes for complex investigations)
         # This prevents hanging forever if interrupted from another request
         # Configurable via AGENT_TIMEOUT_SECONDS env var
-        RESPONSE_TIMEOUT = int(
-            os.getenv("AGENT_TIMEOUT_SECONDS", "600")
-        )  # 10 min default
+        RESPONSE_TIMEOUT = math.ceil(positive_number("AGENT_TIMEOUT_SECONDS", 600))
 
         try:
             # Build message - can be simple string or multimodal content
@@ -1865,6 +1873,7 @@ class InteractiveAgentSession:
                                         "TaskNotification for unknown task_id=%s",
                                         message.task_id,
                                     )
+                                    orphaned_task_reported = True  # pragma: allowlist secret
                                 else:
                                     self._outstanding_background_tasks.discard(
                                         message.task_id
@@ -1927,6 +1936,18 @@ class InteractiveAgentSession:
                                 if ev is not None:
                                     yield ev
                             elif isinstance(message, ResultMessage):
+                                # A resumed CLI closes the previous process's
+                                # background tasks with an empty result before it
+                                # reads the prompt. Taking that as this turn's
+                                # answer shifts every later answer by one turn.
+                                if (
+                                    orphaned_task_reported
+                                    and message.num_turns == 0
+                                    and message.subtype == "success"
+                                    and not message.is_error
+                                    and not message.result
+                                ):
+                                    continue
                                 # Capture the SDK session id for durable resume.
                                 new_id, ev = session_id_event_if_changed(
                                     self.thread_id, self.session_id, message

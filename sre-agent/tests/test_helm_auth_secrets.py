@@ -180,3 +180,28 @@ def test_agent_calls_the_configured_config_service(chart, values):
     ]
     env = agent["spec"]["template"]["spec"]["containers"][0]["env"]
     assert {"name": "CONFIG_SERVICE_URL", "value": "http://config:8080"} in env
+
+
+def test_simple_mode_reaches_the_gateway_and_can_be_limited_to_one_team(chart):
+    docs = _docs(
+        _render(
+            chart,
+            "externalSecrets.enabled=false",
+            "services.k8sGateway.enabled=true",  # pragma: allowlist secret
+            "services.agent.simpleModeAuth.singleTeam=true",  # pragma: allowlist secret
+            values=SIMPLE,
+        )
+    )
+    [agent] = [
+        doc
+        for doc in docs
+        if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "opensre-agent"
+    ]
+    container = agent["spec"]["template"]["spec"]["containers"][0]
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    assert env["K8S_GATEWAY_URL"].startswith("http://opensre-k8s-gateway.")
+    assert env["SIMPLE_MODE_SINGLE_TEAM"] == "true"  # pragma: allowlist secret
+    assert env["AGENT_SESSION_IDLE_SECONDS"] == "60"
+    # An exec probe would run as the agent's user with the server's secrets.
+    probes = [v for k, v in container.items() if k.endswith("Probe")]
+    assert probes and all("httpGet" in probe for probe in probes)
