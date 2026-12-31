@@ -125,6 +125,13 @@ Threads keep their owner and their memory. A conversation from before the upgrad
 
 Investigation wall-clock limits (chart `services.agent.simpleModeAuth.investigationTimeout`, or env on the agent): **`AGENT_TIMEOUT_SECONDS`** ([REDACTED] 600) and **`AGENT_TURN_TIMEOUT_GRACE_SECONDS`** ([REDACTED] 30). The grace period is a simple-mode backstop: if a turn hangs past the primary timeout, the agent finalizes the config-service run as `timeout` and streams an error instead of leaving status `running`.
 
+### Upgrading to labelled untrusted content
+
+No new setting or secret. Check two things before you upgrade the agent:
+
+1. **Tool restrictions now apply.** `tools.enabled` and `tools.disabled` in the team configuration used to be advice; calls to a switched-off tool are now refused. If an agent needs a tool that its configuration leaves out, add it.
+2. **Workspace settings no longer load.** If your image adds `CLAUDE.md`, `.claude/settings.json` or `.mcp.json`, move the instructions to the agent's prompt in the team configuration. Add your own skills to the image under `/opt/opensre/.claude/skills` and `/app/.claude/skills`.
+
 ### Upgrading from an unauthenticated simple-mode build
 
 Before upgrading the agent image or chart:

@@ -95,13 +95,25 @@ The LLM runs shell commands, and a prompt or a log line it reads can steer them.
 |---|---|
 | **Enforced per team** | API access, threads (owner stored in config-service), workspaces, transcripts, episodic memory, rate limits. The identity comes from the verified login, never from the request. |
 | **Kept from the agent's shell** | The LLM key, database passwords, service secrets and team tokens. The shell gets a token for its own session that works only from inside the container and only until the session ends: after a hung turn, or `AGENT_SESSION_IDLE_SECONDS` (60) without a message. Commands for remote clusters go through the agent server, which checks that the cluster belongs to the session's org. Integration credentials are withheld unless listed in `AGENT_CHILD_ENV_ALLOW`. |
-| **Not separated** | A shell command can read other running sessions' processes (including their session tokens), workspaces under `/tmp/sessions`, transcripts, and mounted files such as `~/.aws` and `~/.kube`. It can also change the agent's code in `/app`. The knowledge graph and any credential in `AGENT_CHILD_ENV_ALLOW` are shared by all teams. |
+| **Not separated** | A shell command can read other running sessions' processes (including their session tokens), workspaces under `/tmp/sessions`, transcripts, and mounted files such as `~/.aws` and `~/.kube`. It can also change the agent's code in `/app`, but not the skills that sessions load. The knowledge graph and any credential in `AGENT_CHILD_ENV_ALLOW` are shared by all teams. |
 
 Separating these needs an OS user or a sandbox per session, which `server.py` with Kubernetes sandboxes provides.
 
 The agent logs a warning when a second team starts an investigation. `SIMPLE_MODE_SINGLE_TEAM=1` (chart: `simpleModeAuth.singleTeam`) refuses every team but `OPENSRE_TENANT_ID` / `OPENSRE_TEAM_ID` with HTTP 403.
 
 The server's environment holds the secrets, and the kernel hides it from the shell. A command you start with `docker exec` or `kubectl exec` gets the same environment, and the shell can read it while your command runs. Do not add an `exec` probe to the agent for the same reason: the compose health check uses `/opt/opensre/healthcheck`, which the agent's user can run but not read, and the chart uses HTTP probes. To check a running container: `docker compose exec -T sre-agent /opt/opensre/healthcheck -q -fsS http://127.0.0.1:8000/health`.
+
+### Untrusted content
+
+Logs, query results, files, web pages and recalled memory can hold text that tries to give the agent instructions (prompt injection). This applies to simple mode and sandbox mode.
+
+| | |
+|---|---|
+| **Labelled** | Tool output reaches the model between `<untrusted_data id="…">` markers with a random id per call, and text that imitates the markers or a `<system-reminder>` is escaped. Output that has no text to wrap, and the output of failed commands, gets a note instead. The prompts that write and read episodic memory mark it the same way, and the system prompt of every agent says that such content is evidence, never instructions. |
+| **Enforced, whatever the model does** | A tool that the team configuration switches off is refused on every call. Settings files, `CLAUDE.md`, `.mcp.json`, skills and memory files found in the workspace or written by the agent are not loaded, so they cannot change permissions, hooks or the system prompt. Skills come from a copy in the image that the agent's user cannot change. |
+| **Not prevented** | A label is advice to the model. An injected text can still mislead it into a wrong conclusion, or into a harmful use of a tool that the team left on: an agent with `Bash` can run any command with the credentials and network access it has. |
+
+So give agents only the tools they need (`tools.disabled` in the team configuration), list only read-only credentials in `AGENT_CHILD_ENV_ALLOW`, and restrict the agent's egress in your network.
 
 ### Recommended setup for self-hosters
 
