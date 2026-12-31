@@ -203,6 +203,7 @@ class SessionScope:
             "ANTHROPIC_BASE_URL": f"{base_url}/llm",
             "ANTHROPIC_API_KEY": self.session_token,
             "CLAUDE_CONFIG_DIR": str(self.claude_config_dir),
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
             "NO_PROXY": ",".join(filter(None, no_proxy)),
         }
         env["no_proxy"] = env["NO_PROXY"]

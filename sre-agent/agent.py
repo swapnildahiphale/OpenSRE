@@ -73,7 +73,19 @@ from events import (
 )
 from message_queue import MESSAGE_QUEUE_DEBOUNCE_SECONDS, format_merged_messages
 from runtime_secrets import get_secret, positive_number
+from skill_files import (
+    SKILL_PREFIX,
+    is_shipped_skill_file,
+    refresh_workspace_skills,
+    shipped_claude_dir,
+)
 from tool_output_sanitize import sanitize_tool_end_payload
+from tool_policy import ToolPolicy
+from untrusted_content import (
+    UNTRUSTED_CONTENT_POLICY,
+    label_tool_output,
+    untrusted_note,
+)
 
 # Max image size to embed (5MB)
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
@@ -998,6 +1010,12 @@ class NoPendingQuestionError(RuntimeError):
     """Raised when an answer arrives without an active user question."""
 
 
+def _hook_output(event: str, fields: dict) -> dict:
+    if not fields:
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": event, **fields}}
+
+
 class InteractiveAgentSession:
     """
     Manages a persistent ClaudeSDKClient session that supports interrupts.
@@ -1151,6 +1169,7 @@ class InteractiveAgentSession:
         if os.path.exists("/workspace"):
             # Sandbox mode - use canonical /app directory where .claude/ lives
             cwd = "/app"
+            self._skills_plugin = shipped_claude_dir()
         else:
             # Simple mode - use per-thread workspace for multi-turn conversations
             if scope is not None:
@@ -1160,40 +1179,34 @@ class InteractiveAgentSession:
                 thread_workspace = f"/tmp/sessions/{self.thread_id}"
             os.makedirs(thread_workspace, mode=0o700, exist_ok=True)  # pragma: allowlist secret
 
-            # Copy .claude/ skills to thread workspace if it doesn't exist yet
-            import shutil
+            thread_claude_dir = refresh_workspace_skills(Path(thread_workspace))
+            self._skills_plugin = thread_claude_dir
 
-            thread_claude_dir = os.path.join(thread_workspace, ".claude")
-            if not os.path.exists(thread_claude_dir):
-                source_claude_dir = "/app/.claude"
-                if os.path.exists(source_claude_dir):
-                    shutil.copytree(source_claude_dir, thread_claude_dir)
+            # Skills filtering (team-level): delete disabled skill dirs from
+            # this session's copy BEFORE the SDK scans it. Never touches the
+            # shipped source. Resolution: env > team config.
+            if self.team_config:
+                from config import (
+                    build_skill_name_map,
+                    parse_enabled_skills_env,
+                    remove_disabled_skill_dirs,
+                    resolve_enabled_skills,
+                )
 
-                # Skills filtering (team-level): delete disabled skill dirs from
-                # this session's copy BEFORE the SDK scans .claude/skills/. Never
-                # touches the /app source. Resolution: env > team config.
-                if self.team_config:
-                    from config import (
-                        build_skill_name_map,
-                        parse_enabled_skills_env,
-                        remove_disabled_skill_dirs,
-                        resolve_enabled_skills,
+                workspace_skills_dir = str(thread_claude_dir / "skills")
+                name_map = build_skill_name_map(workspace_skills_dir)
+                enabled = resolve_enabled_skills(
+                    parse_enabled_skills_env(),
+                    self.team_config.skills,
+                    name_map,
+                )
+                removed = remove_disabled_skill_dirs(
+                    workspace_skills_dir, enabled, name_map
+                )
+                if removed:
+                    print(
+                        f"🧹 [AGENT] Skills filtered out {len(removed)}: {', '.join(removed)}"
                     )
-
-                    workspace_skills_dir = os.path.join(thread_claude_dir, "skills")
-                    name_map = build_skill_name_map(workspace_skills_dir)
-                    enabled = resolve_enabled_skills(
-                        parse_enabled_skills_env(),
-                        self.team_config.skills,
-                        name_map,
-                    )
-                    removed = remove_disabled_skill_dirs(
-                        workspace_skills_dir, enabled, name_map
-                    )
-                    if removed:
-                        print(
-                            f"🧹 [AGENT] Skills filtered out {len(removed)}: {', '.join(removed)}"
-                        )
 
             cwd = thread_workspace
 
@@ -1210,6 +1223,7 @@ class InteractiveAgentSession:
         # --- Dynamic config from team config service ---
         system_prompt = None
         root_config = None
+        subagent_configs = {}
         if self.team_config:
             from config import (
                 build_delegation_addendum,
@@ -1239,7 +1253,8 @@ class InteractiveAgentSession:
             # Build subagents: reachability over sub_agents edges (KI-1 fix).
             # resolve_registered_agents already excludes the root and any agent
             # that is disabled, unreachable, or has no system prompt.
-            for name, agent_cfg in resolve_registered_agents(self.team_config).items():
+            subagent_configs = resolve_registered_agents(self.team_config)
+            for name, agent_cfg in subagent_configs.items():
                 sub_prompt = agent_cfg.prompt.system or ""
                 if ctx_block:
                     sub_prompt = sub_prompt + ctx_block
@@ -1283,15 +1298,26 @@ class InteractiveAgentSession:
             resolved = resolve_agent_tools(root_config.tools)
             if resolved is not None:
                 # A real SDK-tool subset was configured — honour it.
-                allowed_tools = resolved
+                allowed_tools = [
+                    t for t in resolved if t not in root_config.tools.disabled
+                ]
             else:
                 # Wildcard or stale LangGraph names → full DEFAULT_TOOLS minus
                 # any explicitly disabled entries.
                 tc = root_config.tools
                 allowed_tools = [t for t in self.DEFAULT_TOOLS if t not in tc.disabled]
 
+        self._tool_policy = ToolPolicy(root_config, subagent_configs.values())
+
         options_kwargs = dict(
             cwd=self._cwd,
+            # No settings files, CLAUDE.md, .mcp.json or skills found in the workspace:
+            # the agent's shell, a cloned repository or an attachment can put them
+            # there, and the CLI applies them even in the middle of a session.
+            setting_sources=[],
+            # Its events reach the model without passing the PostToolUse hook that
+            # labels tool output.
+            disallowed_tools=["Monitor"],
             allowed_tools=allowed_tools,
             permission_mode="acceptEdits",
             can_use_tool=self._can_use_tool_handler,
@@ -1315,11 +1341,17 @@ class InteractiveAgentSession:
             # as --resume (empty string and None both mean "no prior session").
             **({"resume": self.resume} if self.resume else {}),
         )
+        if self._skills_plugin.is_dir():
+            options_kwargs["plugins"] = [
+                {"type": "local", "path": str(self._skills_plugin)}  # pragma: allowlist secret
+            ]
+        # The CLI's own memory files would enter the system prompt of later turns.
+        options_kwargs["env"] = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
         if self.scope is not None:
             from session_scope import cli_wrapper
 
             options_kwargs["cli_path"] = str(cli_wrapper())
-            options_kwargs["env"] = self.scope.cli_env()
+            options_kwargs["env"].update(self.scope.cli_env())
 
         # Apply execution limits and model selection from root agent config
         if root_config:
@@ -1343,6 +1375,8 @@ class InteractiveAgentSession:
                 "preset": "claude_code",
                 "append": system_prompt,
             }
+        else:
+            options_kwargs["system_prompt"] = UNTRUSTED_CONTENT_POLICY.strip()
 
         self.options = ClaudeAgentOptions(**options_kwargs)
 
@@ -1403,11 +1437,17 @@ class InteractiveAgentSession:
                     "ended": False,
                 }
             )
+        tool_input = input_data.get("tool_input")
+        if tool_name == "Skill" and isinstance(tool_input, dict):
+            # Skills load as a plugin, so the model may use the name "opensre:<skill>".
+            # Memory and the UIs know them by their own name.
+            skill = str(tool_input.get("skill", ""))
+            tool_input = {**tool_input, "skill": skill.removeprefix(SKILL_PREFIX)}
         self._pending_tool_starts.append(
             {
                 "name": tool_name,
                 "tool_use_id": tool_use_id,
-                "input": input_data.get("tool_input"),
+                "input": tool_input,
                 "agent_id": invocation_id,
                 "agent_type": agent_type,
                 "parent_agent_id": parent_invocation_id,
@@ -1579,13 +1619,45 @@ class InteractiveAgentSession:
     # --- async trampolines for SDK registration (HookCallback requires Awaitable) ---
 
     async def _async_pre_tool_use(self, input_data, tool_use_id, context):
-        return self._on_pre_tool_use(input_data, tool_use_id, context)
+        agent_type = input_data.get("agent_type")
+        if not agent_type:
+            agent_type = self._resolve_agent(input_data.get("agent_id"))[0]
+        refusal = self._tool_policy.refusal(input_data.get("tool_name"), agent_type)
+        self._on_pre_tool_use(input_data, tool_use_id, context)
+        if refusal is None:
+            return {}
+        # The CLI sends no further event for a refused call.
+        self._on_post_tool_use_failure(
+            {**input_data, "hook_event_name": "PostToolUseFailure", "error": refusal},
+            tool_use_id,
+            context,
+        )
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": refusal,
+            }
+        }
 
     async def _async_post_tool_use(self, input_data, tool_use_id, context):
-        return self._on_post_tool_use(input_data, tool_use_id, context)
+        try:
+            self._on_post_tool_use(input_data, tool_use_id, context)
+        except Exception:
+            # An exception here would hand the model the output without its label.
+            logging.getLogger(__name__).exception("Could not record a tool result")
+        tool_name = input_data.get("tool_name", "Unknown")
+        path = str((input_data.get("tool_input") or {}).get("file_path") or "")
+        if tool_name == "Read" and is_shipped_skill_file(path, self._cwd):
+            return {}
+        return _hook_output(
+            "PostToolUse", label_tool_output(tool_name, input_data.get("tool_response"))
+        )
 
     async def _async_post_tool_use_failure(self, input_data, tool_use_id, context):
-        return self._on_post_tool_use_failure(input_data, tool_use_id, context)
+        self._on_post_tool_use_failure(input_data, tool_use_id, context)
+        note = untrusted_note(input_data.get("tool_name", "Unknown"))
+        return _hook_output("PostToolUseFailure", {"additionalContext": note})
 
     async def _async_subagent_start(self, input_data, tool_use_id, context):
         return self._on_subagent_start(input_data, tool_use_id, context)

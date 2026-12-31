@@ -19,6 +19,7 @@ from memory.extraction import (
 )
 from memory.models import Episode
 from memory.store import EpisodeStore
+from untrusted_content import UNTRUSTED_CONTENT_POLICY
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,12 @@ def investigation_guidance_append() -> str:
     prompt — sub-agents get no preset and no append, so guidance omitted from
     their prompt text does not reach them at all.
     """
-    return _MEMORY_GUIDANCE + _KG_GUIDANCE + _LESSON_STORE_GUIDANCE
+    return (
+        _MEMORY_GUIDANCE
+        + _KG_GUIDANCE
+        + _LESSON_STORE_GUIDANCE
+        + UNTRUSTED_CONTENT_POLICY
+    )
 
 
 def memory_system_prompt_append() -> str:

@@ -452,7 +452,7 @@ def compute_enabled_skills_from_agents(
 # "Skill" intentionally excluded: it's no longer a member of allowed_tools (see
 # agent.py's skills="all" option); a config that names it explicitly now falls
 # through to the wildcard/full-default branch in resolve_agent_tools below.
-_SDK_TOOL_NAMES: frozenset[str] = frozenset(
+SDK_TOOL_NAMES: frozenset[str] = frozenset(
     [
         "Read",
         "Write",
@@ -478,7 +478,7 @@ def resolve_agent_tools(tools_cfg: "ToolsConfig") -> "list[str] | None":
     Rules:
     - Empty enabled list  → None (no restriction).
     - enabled == ["*"]    → None (explicit wildcard).
-    - enabled is a non-empty proper subset of _SDK_TOOL_NAMES → return as-is.
+    - enabled is a non-empty proper subset of SDK_TOOL_NAMES → return as-is.
     - Otherwise (contains any LangGraph / unknown name) → None so agents are
       never silently crippled by stale config names.
     """
@@ -487,7 +487,7 @@ def resolve_agent_tools(tools_cfg: "ToolsConfig") -> "list[str] | None":
         return None
     if enabled == ["*"] or "*" in enabled:
         return None
-    if enabled and all(t in _SDK_TOOL_NAMES for t in enabled):
+    if enabled and all(t in SDK_TOOL_NAMES for t in enabled):
         return enabled
     # One or more names are not valid SDK tool names (e.g. LangGraph leftovers).
     return None

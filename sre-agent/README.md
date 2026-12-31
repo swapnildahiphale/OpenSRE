@@ -38,7 +38,7 @@ Each agent in your team config supports:
 - **`description`** (str): Routing hint the SDK uses to select this sub-agent
 - **`prompt.system`** (str): Agent's system prompt defining its role and behavior
 - **`tools.enabled`** (list): Allowed tools (`["*"]` for all)
-- **`tools.disabled`** (list): Tools to exclude from enabled set
+- **`tools.disabled`** (list): Tools to exclude from enabled set. Every call is checked: a call to an excluded tool is refused. Agents not listed in the team config, such as built-in ones, get the root agent's tools
 - **`model.name`** (str): Model to use for this agent, or `"inherit"` for the root model
 - **`max_turns`** (int): Maximum conversation turns (prevents infinite loops)
 - **`sub_agents`** (object): Allowed child agents `{agent_name: bool}` for routing enforcement
@@ -123,6 +123,12 @@ AGENT_CHILD_ENV_ALLOW=DATADOG_API_KEY,DATADOG_APP_KEY
 ```
 
 All sessions share one OS user, so simple mode supports one team per deployment. See [SECURITY.md](../SECURITY.md#one-team-per-deployment).
+
+### Untrusted content
+
+Tool output, files and recalled memory reach the model labelled as untrusted data (`untrusted_content.py`), and `tool_policy.py` refuses the tools a team switched off. The session loads its skills from the shipped copy (`skill_files.py`) and ignores `CLAUDE.md`, `.claude/settings.json`, `.mcp.json` and skills in the workspace. See [SECURITY.md](../SECURITY.md#untrusted-content) for what this does and does not prevent.
+
+A new skill script needs no extra work: everything it prints is labelled. Code that puts stored or fetched text into a prompt itself must use `wrap_untrusted()`.
 
 ### Simple Investigation
 
@@ -238,7 +244,7 @@ Skills are automatically invoked when relevant to the task. Located in `.claude/
 
 The agent has episodic memory that stores and retrieves past investigation episodes:
 
-- **Pre-investigation**: Similar past episodes and strategies injected into agent context
+- **During an investigation**: The agent searches past episodes and strategies with the `memory-search` skill. They are unverified hints: the agent confirms them with live evidence
 - **Post-investigation**: LLM extracts structured episode metadata (summary, root cause, services, severity)
 - **Strategy generation**: After 2+ similar episodes, LLM generates reusable investigation strategies
 

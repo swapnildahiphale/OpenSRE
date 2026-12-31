@@ -65,7 +65,8 @@ RUN uv pip install --system --no-cache-dir .
 COPY agent.py server.py server_simple.py internal_http.py runtime_secrets.py simple_mode_auth.py config.py events.py auth.py \
      report.py sandbox_manager.py sandbox_server.py service_auth.py sandbox_tokens.py message_queue.py \
      investigation_lifecycle.py team_context.py tool_output_sanitize.py \
-     session_scope.py session_api.py session_client.py attachment_urls.py ./
+     session_scope.py session_api.py session_client.py attachment_urls.py \
+     skill_files.py tool_policy.py untrusted_content.py ./
 # Starts every session, so the agent user must not own it.
 COPY --chmod=0755 agent_cli.py /opt/opensre/agent_cli.py
 # curl for the compose health check. Execute-only: the kernel then keeps its environment
@@ -74,6 +75,8 @@ RUN install -o root -g root -m 0711 /usr/bin/curl /opt/opensre/healthcheck
 COPY memory/ memory/
 COPY tools/ tools/
 COPY .claude/ .claude/
+# The trusted copy of the skills: sessions start from it, and the agent user must not own it.
+COPY .claude/ /opt/opensre/.claude/
 COPY sandbox-router/ sandbox-router/
 
 # Create non-root user
