@@ -16,13 +16,13 @@ def sent():
 
 
 @pytest.fixture
-def guard(sent, tmp_path, monkeypatch):
+def guard(sent, monkeypatch):
     monkeypatch.setattr(compaction_guard, "MAX_WAIT_SECONDS", 0.05)
 
     async def apply(settings):
         sent.append(settings)
 
-    return CompactionGuard(apply, tmp_path / "plans")
+    return CompactionGuard(apply)
 
 
 def test_without_a_compaction_nothing_waits(guard, sent):
@@ -85,7 +85,7 @@ def test_a_failed_compaction_is_over_in_the_next_turn(guard, sent):
     assert sent == [DENY, ALLOW]
 
 
-def test_tools_stay_refused_while_reading_cannot_be_allowed(tmp_path, monkeypatch):
+def test_tools_stay_refused_while_reading_cannot_be_allowed(monkeypatch):
     monkeypatch.setattr(compaction_guard, "MAX_WAIT_SECONDS", 0.05)
     down = True  # pragma: allowlist secret
 
@@ -95,7 +95,7 @@ def test_tools_stay_refused_while_reading_cannot_be_allowed(tmp_path, monkeypatc
 
     async def scenario():
         nonlocal down  # pragma: allowlist secret
-        guard = CompactionGuard(apply, tmp_path / "plans")
+        guard = CompactionGuard(apply)
         await guard.compaction_started()
         await guard.compaction_ended()
         first = await guard.refusal(None)
@@ -104,9 +104,3 @@ def test_tools_stay_refused_while_reading_cannot_be_allowed(tmp_path, monkeypatc
 
     first, second = asyncio.run(scenario())
     assert first and second is None
-
-
-def test_a_plan_that_cannot_be_removed_stops_the_compaction(guard, sent, tmp_path):
-    (tmp_path / "plans").symlink_to(tmp_path)
-    assert asyncio.run(guard.compaction_started()) is False
-    assert sent == [ALLOW]

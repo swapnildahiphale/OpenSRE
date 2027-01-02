@@ -65,6 +65,16 @@ CLI_SETTINGS = {
     "CLAUDE_CODE_DISABLE_CRON": "1",
 }
 
+# The same for features that only the settings of the CLI control.
+CLI_SETTINGS_FILE = {
+    # A compaction in the background would overlap with tool calls of its agent.
+    "precomputeCompactionEnabled": False,
+    # After each compaction the CLI attaches a plan file if there is one, and nothing turns
+    # that off. The agent's shell could write that file at any time, so its folder gets a
+    # name that no file system can create: one character over the limit of 255.
+    "plansDirectory": "x" * 256,
+}
+
 # Names the console and the templates used before, with the tool that does the same.
 _RENAMED = {
     "bash_run": "bash",

@@ -8,8 +8,6 @@ runs, and the tool calls of the other agents wait for that time.
 
 import asyncio
 import logging
-import shutil
-from pathlib import Path
 from typing import Awaitable, Callable, Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -22,9 +20,8 @@ MAX_WAIT_SECONDS = 300
 
 
 class CompactionGuard:
-    def __init__(self, apply_settings: Callable[[dict], Awaitable], plans_dir: Path):
+    def __init__(self, apply_settings: Callable[[dict], Awaitable]):
         self._apply_settings = apply_settings
-        self._plans_dir = plans_dir
         self._lock = asyncio.Lock()
         self._running = 0
         self._readable = asyncio.Event()
@@ -37,11 +34,6 @@ class CompactionGuard:
         async with self._lock:
             self._readable.clear()
             try:
-                # Plan mode is off, so a plan here was not written by the CLI. It would
-                # attach that too, and it does not check the rule for it.
-                shutil.rmtree(self._plans_dir, ignore_errors=True)  # pragma: allowlist secret
-                if self._plans_dir.exists():
-                    raise OSError(f"{self._plans_dir} cannot be removed")
                 await self._apply_settings(_DENY_READS)
             except Exception:
                 logger.exception("Compaction refused: could not keep files out of it")

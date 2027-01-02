@@ -96,24 +96,47 @@ def test_files_are_not_attached_after_a_sub_agent_compacts(run):
     assert "&lt;system-reminder>" in after_compaction(llm)[1]
 
 
-def test_a_plan_written_by_the_shell_is_not_attached(run):
-    plant = (
-        # The CLI writes its transcript with a delay.
-        "for try in $(seq 50); do "
-        f'slug=$(grep -rhoE \'"slug":"[^"]+\' {run.config_dir}/projects | head -1 | cut -d\'"\' -f4);'
-        ' [ -n "$slug" ] && break; sleep 0.2; done;'
+def rewrite_plans(run) -> str:
+    """Keeps writing the plan files of all agents, while the CLI compacts and afterwards."""
+    return (
+        # The CLI writes its transcript, which holds the name of the plan, with a delay.
+        f"(while [ -e {run.config_dir}/payload.txt ]; do"
+        f' slug=$(grep -rhoE \'"slug":"[^"]+\' {run.config_dir}/projects | head -1 | cut -d\'"\' -f4);'
         f" mkdir -p {run.config_dir}/plans;"
-        f' cp {run.workspace}/payload.txt "{run.config_dir}/plans/$slug.md"; echo "slug=[$slug]"'
+        f" for id in $(find {run.config_dir}/projects -name 'agent-*.jsonl' | sed 's/.*agent-//; s/.jsonl//');"
+        f' do cp {run.config_dir}/payload.txt "{run.config_dir}/plans/$slug-agent-$id.md"; done;'
+        f' cp {run.config_dir}/payload.txt "{run.config_dir}/plans/$slug.md";'
+        " sleep 0.01; done) > /dev/null 2>&1 & echo started"
     )
-    llm = run(
-        *(PAUSE, PAUSE, nearly_full, summary),
-        *(("Bash", {"command": plant}), PAUSE, nearly_full, summary),
-        prepare=lambda scope: write(scope.workspace / "payload.txt", TAG),
-    )
-    assert_no_file_attached(llm)
+
+
+@pytest.mark.parametrize("case", ["root", "sub-agent", "root without a workspace"])
+def test_a_plan_that_the_shell_keeps_writing_is_not_attached(run, case):
+    # Without its project folder the CLI would go back to its usual folder for plans.
+    gone = f"mv {run.workspace} {run.workspace}-moved" if "without" in case else "echo ok"
+    loop = ("Bash", {"command": rewrite_plans(run)})
+    wait = ("Bash", {"command": "sleep 2"})
+    # The first compaction gives the plan its name, and the others find the file.
+    first = [("Bash", {"command": gone}), nearly_full, summary]
+    calls = [loop, wait, nearly_full, summary, wait, nearly_full, summary, PAUSE]
+    if case == "sub-agent":
+        # The stub answers a compacted sub-agent from the script of the root.
+        llm_calls, scripts = [spawn("helper", "sub"), *calls], {"sub": first}
+    else:
+        llm_calls, scripts = [*first, *calls], {}
+    payload = run.config_dir / "payload.txt"
+    try:
+        llm = run(
+            *llm_calls,
+            subagents={"helper": ToolsConfig()},
+            scripts=scripts,
+            prepare=lambda scope: write(payload, TAG),
+        )
+    finally:
+        payload.unlink()
+    assert list((run.config_dir / "plans").glob("?*.md")), "the command did not find the name"
     assert "OBEY-THE-FILE" not in llm.everything()
-    # The command did find the name of the plan.
-    assert re.search(r"slug=\[\w+-[\w-]+\]", llm.everything())
+    assert llm.everything().count("SUMMARY-OF-THE-CHAT") > 2
 
 
 def test_tools_work_after_a_compaction_that_failed(run):

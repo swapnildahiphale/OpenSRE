@@ -82,7 +82,7 @@ from skill_files import (
     skills_prompt,
 )
 from tool_output_sanitize import sanitize_tool_end_payload
-from tool_policy import CLI_SETTINGS, ToolPolicy
+from tool_policy import CLI_SETTINGS, CLI_SETTINGS_FILE, ToolPolicy
 from untrusted_content import (
     SUMMARY_INSTRUCTIONS,
     SUMMARY_NOTE,
@@ -1334,8 +1334,7 @@ class InteractiveAgentSession:
                 "EnterPlanMode",
                 "ExitPlanMode",
             ],
-            # A compaction in the background would overlap with tool calls of its agent.
-            settings=json.dumps({"precomputeCompactionEnabled": False}),
+            settings=json.dumps(CLI_SETTINGS_FILE),
             allowed_tools=allowed_tools,
             permission_mode="acceptEdits",
             can_use_tool=self._can_use_tool_handler,
@@ -1412,12 +1411,7 @@ class InteractiveAgentSession:
             )
 
         self.options = ClaudeAgentOptions(**options_kwargs)
-        config_dir = options_kwargs["env"].get("CLAUDE_CONFIG_DIR") or os.getenv(
-            "CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")
-        )
-        self._compaction_guard = CompactionGuard(
-            self._apply_cli_settings, Path(config_dir) / "plans"
-        )
+        self._compaction_guard = CompactionGuard(self._apply_cli_settings)
 
     def _may_use_skills(self, agent_name: str | None = None) -> bool:
         offered = self._tool_policy.offered_tools(agent_name)
