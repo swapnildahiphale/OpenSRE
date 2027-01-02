@@ -1,5 +1,6 @@
 """A tool setting holds for every tool, and an agent cannot get past its parent's."""
 
+import asyncio
 import logging
 
 import pytest
@@ -261,6 +262,8 @@ def session(**kwargs):
     made._skills_plugin = type("NoPlugin", (), {"is_dir": lambda self: False})()
     made._can_use_tool_handler = None
     made.team_config = TeamConfig(**kwargs)
+    made._agent_registry, made._open_dispatches = {}, []
+    made._pending_tool_starts, made._pending_tool_ends = [], []
     made._build_options()
     return made
 
@@ -288,3 +291,40 @@ def test_unrestricted_agents_are_offered_everything():
     options = session(agents=agents).options
     assert options.agents["one"].tools is None
     assert options.allowed_tools == InteractiveAgentSession.DEFAULT_TOOLS  # pragma: allowlist secret
+
+
+# --- errors in the hook ---
+
+
+def pre_tool_use(made, **event):
+    output = asyncio.run(made._async_pre_tool_use({"tool_name": "Bash", **event}, "t1", None))
+    return output.get("hookSpecificOutput", {})
+
+
+def test_an_error_in_the_check_refuses_the_call(monkeypatch):
+    made = session()
+
+    def broken(*args):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(made._tool_policy, "refusal", broken)
+    output = pre_tool_use(made)
+    assert output["permissionDecision"] == "deny"
+    assert "could not be checked" in output["permissionDecisionReason"]
+
+
+def test_a_call_without_a_tool_name_is_refused():
+    output = asyncio.run(session()._async_pre_tool_use({}, "t1", None))
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("disabled", [[], ["Bash"]])
+def test_an_error_in_the_bookkeeping_does_not_change_the_decision(monkeypatch, disabled):
+    made = session(tools=ToolsConfig(disabled=disabled))
+
+    def broken(*args):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(made, "_on_pre_tool_use", broken)
+    monkeypatch.setattr(made, "_on_post_tool_use_failure", broken)
+    assert pre_tool_use(made).get("permissionDecision") == ("deny" if disabled else None)

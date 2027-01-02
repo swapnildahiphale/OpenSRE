@@ -1608,12 +1608,17 @@ class InteractiveAgentSession:
     # --- async trampolines for SDK registration (HookCallback requires Awaitable) ---
 
     async def _async_pre_tool_use(self, input_data, tool_use_id, context):
-        refusal = self._tool_policy.refusal(
-            input_data["tool_name"],
-            input_data.get("tool_use_id") or tool_use_id,
-            input_data.get("agent_id"),
-            input_data.get("agent_type"),
-        )
+        # The CLI runs the tool if this hook raises, so an error must be a refusal.
+        try:
+            refusal = self._tool_policy.refusal(
+                input_data["tool_name"],
+                input_data.get("tool_use_id") or tool_use_id,
+                input_data.get("agent_id"),
+                input_data.get("agent_type"),
+            )
+        except Exception:
+            logger.exception("Could not check a tool call")
+            refusal = "The tool settings could not be checked, so the call is refused."
         self._record(self._on_pre_tool_use, input_data, tool_use_id, context)
         if refusal is None:
             return {}
