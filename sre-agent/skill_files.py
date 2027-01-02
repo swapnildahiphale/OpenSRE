@@ -76,6 +76,12 @@ def is_shipped_skill_text(path: str, cwd: str, response: Any) -> bool:
     return False
 
 
+def skill_commands(claude_dir: Path, disabled: Collection[str] = ()) -> frozenset[str]:
+    """What loads a skill at the start of a prompt, without the slash."""
+    names = {file.parent.name for file in claude_dir.glob("skills/*/SKILL.md")} - set(disabled)
+    return frozenset(prefix + name for name in names for prefix in ("", SKILL_PREFIX))
+
+
 def skills_prompt(claude_dir: Path, disabled: Collection[str] = ()) -> str:
     """The list of skills for a system prompt, without the folders in ``disabled``."""
     lines = []

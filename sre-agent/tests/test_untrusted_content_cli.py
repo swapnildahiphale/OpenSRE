@@ -20,6 +20,7 @@ from config import AgentConfig, PromptConfig, SkillsConfig, TeamConfig, ToolsCon
 from session_scope import SessionScope
 from skill_files import refresh_workspace_skills
 from stub_llm import StubLLM
+from test_untrusted_content import CLI_SPACES, INVISIBLE
 from tool_policy import KNOWN_TOOLS
 
 HOOK_COMMAND = (
@@ -421,8 +422,14 @@ def test_a_skill_file_swapped_during_reads_is_never_shown_raw(run):
     assert all("untrusted_data" in text for text in changed)
 
 
+@pytest.fixture
+def raw_prompts(monkeypatch):
+    """Lets a test run commands of the CLI, such as /clear, which a prompt cannot."""
+    monkeypatch.setattr(agent.InteractiveAgentSession, "_escape_prompt", lambda self, text: text)
+
+
 @pytest.mark.parametrize("prompts", [("go", "two"), ("go", "/clear", "two")])
-def test_the_skill_tool_loads_shipped_skills_only(run, prompts):
+def test_the_skill_tool_loads_shipped_skills_only(run, raw_prompts, prompts):
     folder = run.workspace / ".claude/skills"
     change = (
         f"printf 'INJECTED-%s' SKILL > {folder}/logs/SKILL.md; cp -r {folder}/logs {folder}/new"
@@ -455,6 +462,26 @@ def test_a_prompt_loads_a_skill_only_if_the_skill_tool_is_on(run):
             )
             assert "SHIPPED-SKILL-BODY" not in llm.everything()
             assert "\\\\/opensre:logs" in llm.everything()
+
+
+@pytest.mark.parametrize("disabled", [[], ["logs"]])
+def test_every_prompt_with_a_slash_reaches_the_model(run, disabled):
+    gaps = CLI_SPACES + INVISIBLE
+    prompts = [
+        "/health returns 500",
+        "/clear",
+        "/compact",
+        "/init",
+        "/",
+        *(f"/opensre:logs{gap}check" for gap in gaps),
+        *(f"{gap}/opensre:logs" for gap in INVISIBLE),
+    ]
+    llm = run(*["ok"] * len(prompts), prompts=prompts, skills=SkillsConfig(disabled=disabled))
+    assert len(llm._requests) == len(prompts)
+    sent = json.dumps(llm._last("")["messages"], ensure_ascii=False)
+    assert "\\\\/health returns 500" in sent
+    assert "Unknown command" not in sent
+    assert sent.count("SHIPPED-SKILL-BODY") == (0 if disabled else len(CLI_SPACES))
 
 
 @pytest.mark.parametrize("name", ["logs", "opensre:logs"])

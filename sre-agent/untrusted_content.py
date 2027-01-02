@@ -10,10 +10,15 @@ import re
 import secrets
 from typing import Callable, Collection, Optional
 
+# What the CLI takes for a space, which is what JavaScript does. Python's "\s" differs.
+_CLI_SPACE = r" \t\n\v\f\r\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+# Any other character that looks like a space or like nothing.
+_GAP = _CLI_SPACE + r"\x1c-\x1f\x85\u00ad\u180e\u200b-\u200f\u2060-\u2064"
+
 # Tags that this platform or the Claude CLI uses to mark trusted or delimited text. The
 # possessive quantifier matters: with "\s*", "<" and many spaces take quadratic time.
 _RESERVED_TAG = re.compile(
-    r"<(?!<)(?=[\s/]*+(?:untrusted[_-]data|system[_-]reminder|task[_-]notification"
+    rf"<(?!<)(?=[{_GAP}/]*+(?:untrusted[_-]data|system[_-]reminder|task[_-]notification"
     r"|(?:agent|teammate|user)[_-]message|command[_-](?:name|message|args)"
     r"|local[_-]command[_-]\w+|tool[_-]use[_-]error|persisted[_-]output)\b)",  # pragma: allowlist secret
     re.IGNORECASE,
@@ -21,10 +26,9 @@ _RESERVED_TAG = re.compile(
 
 # Where the CLI reads "@" as a mention: of a file, which it then attaches without asking the
 # tool policy, or of an agent or a resource.
-_MENTION = re.compile("(^|[\\s\ufeff\u3002\u3001\uff1f\uff01])@")
+_MENTION = re.compile(rf"(^|[{_GAP}\u3002\u3001\uff1f\uff01])@")
 
-# The CLI trims a prompt as JavaScript does, which counts U+FEFF as a space.
-_COMMAND = re.compile(r"\A([\s\ufeff]*)/")
+_COMMAND = re.compile(rf"[{_GAP}]*/([^{_CLI_SPACE}]*)")
 
 # The model never gets this much of one text. The limit bounds the time to escape it.
 MAX_TEXT_LENGTH = 1_000_000
@@ -107,20 +111,19 @@ def escape_mentions(text: str) -> str:
     return _MENTION.sub(r"\1\\@", text)
 
 
-def escape_command(text: str) -> str:
-    """Keep the CLI from running a prompt that starts with ``/`` as a command."""
-    return _COMMAND.sub(r"\1\/", text)
+def escape_commands(text: str, allowed: Collection[str] = ()) -> str:
+    """Keep the CLI from running the commands at the start of a prompt, except ``allowed``.
 
-
-def escape_skill_commands(text: str, skills: Collection[str]) -> str:
-    """Keep the CLI from loading these skills for ``/skill`` or ``/opensre:skill`` in a prompt.
-
-    One prompt can load several, so this looks at every word.
+    The CLI runs several in a row. It answers an unknown one itself, so the model would
+    never see a prompt such as "/health returns 500".
     """
-    if not skills:
-        return text
-    names = "|".join(map(re.escape, skills))
-    return re.sub(rf"(?<!\S)/(?=(?:[\w-]+:)?(?:{names})(?!\S))", r"\/", text)
+    position = 0
+    while command := _COMMAND.match(text, position):
+        if command[1] not in allowed:
+            slash = command.start(1) - 1
+            return f"{text[:slash]}\\{text[slash:]}"
+        position = command.end()
+    return text
 
 
 def untrusted_note(tool_name: str) -> str:

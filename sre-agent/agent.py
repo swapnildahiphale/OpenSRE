@@ -83,6 +83,7 @@ from skill_files import (
     refresh_workspace_skills,
     shipped_claude_dir,
     shipped_skill_texts,
+    skill_commands,
     skills_prompt,
 )
 from tool_output_sanitize import sanitize_tool_end_payload
@@ -91,9 +92,8 @@ from untrusted_content import (
     SUMMARY_INSTRUCTIONS,
     SUMMARY_NOTE,
     UNTRUSTED_CONTENT_POLICY,
-    escape_command,
+    escape_commands,
     escape_mentions,
-    escape_skill_commands,
     label_tool_output,
     untrusted_note,
     withhold_tool_output,
@@ -1207,6 +1207,7 @@ class InteractiveAgentSession:
                 f"🧹 [AGENT] Skills filtered out {len(self._disabled_skills)}: "
                 f"{', '.join(self._disabled_skills)}"
             )
+        self._skill_commands = skill_commands(self._skills_plugin, self._disabled_skills)
         # Determine working directory based on mode
         # - Sandbox mode: Use /app (each sandbox is isolated, has .claude/ skills)
         # - Simple mode: Use per-thread workspace for session persistence
@@ -1804,9 +1805,8 @@ class InteractiveAgentSession:
         return _hook_output("SessionStart", {"additionalContext": SUMMARY_NOTE})
 
     def _escape_prompt(self, text: str) -> str:
-        text = escape_skill_commands(escape_mentions(text), self._disabled_skills)
-        # A command can load a skill without the Skill tool, so without a check.
-        return text if self._may_use_skills() else escape_command(text)
+        allowed = self._skill_commands if self._may_use_skills() else ()
+        return escape_commands(escape_mentions(text), allowed)
 
     def _build_user_yield(self, content):
         """Return SDK user message dict for the streaming input generator.
