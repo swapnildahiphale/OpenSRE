@@ -11,7 +11,10 @@ import secrets
 
 # Tags that this platform or the Claude CLI uses to mark trusted or delimited text.
 _RESERVED_TAG = re.compile(
-    r"<(?=\s*/?\s*(?:untrusted[_-]data|system[_-]reminder)\b)", re.IGNORECASE
+    r"<(?=\s*/?\s*(?:untrusted[_-]data|system[_-]reminder|task[_-]notification"
+    r"|(?:agent|teammate|user)[_-]message|command[_-](?:name|message|args)"
+    r"|local[_-]command[_-]\w+|tool[_-]use[_-]error|persisted[_-]output)\b)",  # pragma: allowlist secret
+    re.IGNORECASE,
 )
 
 UNTRUSTED_CONTENT_POLICY = (
@@ -47,13 +50,16 @@ _NO_EXTERNAL_CONTENT = frozenset(
 )
 
 
+def _escape(text: str) -> str:
+    return _RESERVED_TAG.sub("&lt;", text)
+
+
 def wrap_untrusted(text: str, source: str) -> str:
     """Delimit ``text``. The random id keeps the text from closing its own envelope."""
     envelope_id = secrets.token_hex(8)
-    body = _RESERVED_TAG.sub("&lt;", text)
     return (
         f'<untrusted_data id="{envelope_id}" source="{source}">\n'
-        f"{body}\n"
+        f"{_escape(text)}\n"
         f'</untrusted_data id="{envelope_id}">'
     )
 
@@ -69,18 +75,31 @@ def label_tool_output(tool_name: str, response) -> dict:
     """PostToolUse fields that label ``response`` for the model.
 
     The CLI discards a replacement that does not have the shape of the tool's own
-    output, so only the text fields change. Any other shape gets the note instead.
+    output, so only strings change. Reserved tags are escaped in all of them. The main
+    text is also wrapped when its place is known; any other shape gets a note.
     """
+    escaped = _escape_strings(response)
+    changed = {"updatedToolOutput": escaped} if escaped != response else {}
     if tool_name in _NO_EXTERNAL_CONTENT:
-        return {}
+        return changed
     note = {"additionalContext": untrusted_note(tool_name)}
-    wrapped = _wrap_known_shape(tool_name, response)
+    wrapped = _wrap_known_shape(tool_name, escaped)
     if wrapped is None:
-        return note
+        return {**changed, **note}
     if isinstance(response, dict) and response.get("persistedOutputPath"):
         # The CLI shows only the start of a long output, so the end marker is cut off.
         return {"updatedToolOutput": wrapped, **note}
     return {"updatedToolOutput": wrapped}
+
+
+def _escape_strings(value):
+    if isinstance(value, str):
+        return _escape(value)
+    if isinstance(value, list):
+        return [_escape_strings(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _escape_strings(item) for key, item in value.items()}
+    return value
 
 
 def _wrap_known_shape(tool_name: str, response):
@@ -93,13 +112,20 @@ def _wrap_known_shape(tool_name: str, response):
     if tool_name == "Read":
         return _wrap_file(response)
     if tool_name == "Bash" and not response.get("isImage"):
-        return _wrap_fields(tool_name, response, ("stdout", "stderr"))
+        return _wrap_fields(tool_name, response, "stdout", "stderr")
     if tool_name == "WebFetch":
-        return _wrap_fields(tool_name, response, ("result",))
+        return _wrap_fields(tool_name, response, "result")
+    if tool_name == "SendMessage":
+        return _wrap_fields(tool_name, response, "message")
+    if tool_name in ("Glob", "Grep"):
+        return _wrap_search(tool_name, response)
+    if isinstance(response.get("content"), list):
+        blocks = _wrap_text_blocks(tool_name, response["content"])
+        return None if blocks is None else {**response, "content": blocks}
     return None
 
 
-def _wrap_fields(tool_name: str, response: dict, names: tuple):
+def _wrap_fields(tool_name: str, response: dict, *names: str):
     if not isinstance(response.get(names[0]), str):
         return None
     texts = {name: response[name] for name in names if response.get(name)}
@@ -107,6 +133,19 @@ def _wrap_fields(tool_name: str, response: dict, names: tuple):
         **response,
         **{name: wrap_untrusted(text, tool_name) for name, text in texts.items()},
     }
+
+
+def _wrap_search(tool_name: str, response: dict):
+    """Grep's matching lines, or the names of the files that Grep or Glob found."""
+    if response.get("content"):
+        return _wrap_fields(tool_name, response, "content")
+    names = response.get("filenames")
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return None
+    if not names:
+        return response
+    # The CLI prints one entry per line, so the markers become entries of their own.
+    return {**response, "filenames": wrap_untrusted("\n".join(names), tool_name).split("\n")}
 
 
 def _wrap_file(response: dict):
