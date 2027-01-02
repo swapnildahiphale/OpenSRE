@@ -287,3 +287,10 @@ def test_template_tools_exist_and_reach_the_sub_agents():
                 assert rules[name].permits("Agent"), f"{path}: {name} cannot start {child}"
                 for tool in agents[child].get("tools") or {}:
                     assert rules[name].permits(tool), f"{path}: {child} cannot use {tool}"
+
+
+def test_config_service_knows_the_names_that_a_tools_setting_can_use():
+    from core.tool_settings import KNOWN_TOOL_NAMES
+    from tool_policy import _RENAMED, KNOWN_TOOLS
+
+    assert KNOWN_TOOL_NAMES == {name.lower() for name in KNOWN_TOOLS} | set(_RENAMED)

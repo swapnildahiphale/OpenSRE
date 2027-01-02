@@ -212,6 +212,7 @@ export default function AdminConfigPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   
   // Editing states
   const [agentDraft, setAgentDraft] = useState<Partial<AgentConfig>>({});
@@ -438,6 +439,7 @@ export default function AdminConfigPage() {
     setSaving(true);
     setError(null);
     setSuccess(null);
+    setWarnings([]);
 
     try {
       const res = await fetch(
@@ -451,6 +453,7 @@ export default function AdminConfigPage() {
       
       if (res.ok) {
         setSuccess('Configuration saved successfully');
+        setWarnings((await res.json()).warnings || []);
         await loadConfig();
         setTimeout(() => setSuccess(null), 3000);
       } else {
@@ -869,6 +872,11 @@ export default function AdminConfigPage() {
         {error && (
           <div className="mb-6 p-4 bg-red-900/30 border border-red-700 rounded-lg text-red-300 whitespace-pre-line">
             {error}
+          </div>
+        )}
+        {warnings.length > 0 && (
+          <div className="mb-6 p-4 bg-amber-900/30 border border-amber-700 rounded-lg text-amber-300 whitespace-pre-line">
+            {warnings.join('\n')}
           </div>
         )}
         {success && (

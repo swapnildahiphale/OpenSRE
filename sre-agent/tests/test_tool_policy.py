@@ -64,9 +64,13 @@ def test_an_empty_allowlist_permits_nothing():
 
 def test_names_that_match_no_tool_are_logged(caplog):
     with caplog.at_level(logging.WARNING):
-        tool_rule(ToolsConfig(enabled=["Read", "raed", "mcp__x"], disabled=["bsah"]), "agent a")
-    assert "agent a" in caplog.text and "bsah, raed" in caplog.text
-    assert "mcp__x" not in caplog.text
+        setting = ToolsConfig(enabled=["Read", "raed", "mcp__x"], disabled=["bsah", "mcp__y__z"])
+        tool_rule(setting, "agent a")
+    assert caplog.messages == [
+        "The tools setting of agent a has names that match no tool and allow nothing: mcp__x, raed",
+        "The tools setting of agent a has names that match no tool and switch nothing off: "
+        "bsah, mcp__y__z",
+    ]
 
 
 @pytest.mark.parametrize("name", [*KNOWN_TOOLS, "mcp__github__get_issue", "AToolAddedLater"])

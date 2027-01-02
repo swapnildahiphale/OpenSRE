@@ -118,6 +118,26 @@ def test_admin_patch_node_config(app_db_admin):
     )
     assert r.status_code == 200
     assert r.json()["config"]["knowledge_source"]["google"] == ["drive:folder/demo"]
+    assert r.json()["warnings"] == []
+
+
+def test_admin_sees_a_typo_in_a_tools_setting(app_db_admin):  # pragma: allowlist secret
+    client = TestClient(app_db_admin)  # pragma: allowlist secret
+    headers = {"Authorization": "Bearer admin-secret"}  # pragma: allowlist secret
+    client.post(
+        "/api/v1/admin/orgs/org1/nodes",  # pragma: allowlist secret
+        headers=headers,
+        json={"node_id": "teamA", "parent_id": "root", "node_type": "team"},
+    )
+    r = client.put(
+        "/api/v1/admin/orgs/org1/nodes/teamA/config",  # pragma: allowlist secret
+        headers=headers,
+        json={"patch": {"tools": {"disabled": ["Bsah"]}}},
+    )
+    assert r.status_code == 200
+    assert r.json()["warnings"] == [
+        'tools: "Bsah" matches no tool of the agent, so it switches nothing off.'
+    ]
 
 
 def test_admin_node_effective_and_raw(app_db_admin):

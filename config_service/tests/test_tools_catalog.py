@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from src.api.routes.tool_metadata import router
+from src.core.tool_settings import tool_setting_warnings
 from src.core.tools_catalog import AGENT_TOOLS
 from src.services.config_service_rds import ConfigServiceRDS
 
@@ -57,3 +58,28 @@ def test_template_requirements():
     template["agents"]["coordinator"]["tools"] = {"enabled": ["Read"], "disabled": ["Bash"]}
     template["agents"]["joke_writer"]["tools"] = {"Grep": True, "Edit": False}  # pragma: allowlist secret
     assert seed.extract_requirements(template) == (["Slack"], ["Grep", "Read"])
+
+
+def test_names_that_match_no_tool_get_a_warning():
+    config = {
+        "tools": {"disabled": ["bsah", "Bash", "mcp__x__y"], "docker_ps": True, "raed": False},  # pragma: allowlist secret
+        "agents": {
+            "a": {"tools": {"enabled": ["Read", "Cron*", "*", "web_search", "Raed"]}},
+            "b": {"tools": ["skil"], "disable_default_tools": ["Grpe"]},  # pragma: allowlist secret
+            "c": {"tools": {"disabled": "Bsh", "Grep": {"enabled": False}}},
+        },
+    }
+    assert tool_setting_warnings(config) == [
+        'tools: "bsah" matches no tool of the agent, so it switches nothing off.',
+        'tools: "mcp__x__y" matches no tool of the agent, so it switches nothing off.',
+        'tools: "raed" matches no tool of the agent, so it switches nothing off.',
+        'agents.a.tools: "Raed" matches no tool of the agent, so it allows nothing.',
+        'agents.b.tools: "Grpe" matches no tool of the agent, so it switches nothing off.',
+        'agents.b.tools: "skil" matches no tool of the agent, so it allows nothing.',
+        'agents.c.tools: "Bsh" matches no tool of the agent, so it switches nothing off.',
+    ]
+
+
+def test_warnings_ignore_settings_of_the_wrong_type():
+    for config in ({}, {"tools": None, "agents": []}, {"tools": {"enabled": 1}, "agents": {"a": 1}}):
+        assert tool_setting_warnings(config) == []

@@ -131,18 +131,23 @@ def tool_rule(tools: ToolsConfig, owner: str) -> ToolRule:
         frozenset(map(_normalize, tools.enabled)),
         frozenset(map(_normalize, tools.disabled)),
     )
-    unknown = sorted(
-        name
-        for name in rule.enabled | rule.disabled
-        if not name.startswith("mcp__")
-        and not any(_matches(name, known.lower()) for known in KNOWN_TOOLS)
-    )
-    if unknown:
-        logger.warning(
-            "The tools setting of %s has names that match no tool and have no effect: %s",
-            owner,
-            ", ".join(unknown),
+    for names, effect in (
+        (rule.enabled, "allow nothing"),
+        (rule.disabled, "switch nothing off"),
+    ):
+        # The agent connects to no MCP server, so "mcp__" names match nothing either.
+        unknown = sorted(
+            name
+            for name in names
+            if not any(_matches(name, known.lower()) for known in KNOWN_TOOLS)
         )
+        if unknown:
+            logger.warning(
+                "The tools setting of %s has names that match no tool and %s: %s",
+                owner,
+                effect,
+                ", ".join(unknown),
+            )
     return rule
 
 
