@@ -33,6 +33,7 @@ describe('previewMcpServer', () => {
   it.each([
     [403, 'MCP preview is disabled. To enable it, ...'],
     [403, 'Forbidden for this login'],
+    [501, 'MCP preview needs Linux 6.12 or later'],
     [400, "Command 'python' is not allowed for MCP preview."],
   ])('reports %i as unavailable with the reason', async (status, detail) => {
     respond(status, { detail });

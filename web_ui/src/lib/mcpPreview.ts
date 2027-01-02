@@ -21,7 +21,7 @@ export interface McpPreviewTools {
 
 /**
  * `unavailable`: refused before anything ran (disabled, login not allowed, command not
- * allowed). The MCP server can still be added.
+ * allowed, host not supported). The MCP server can still be added.
  * `failed`: preview ran, or should have, and did not list any tools.
  */
 export type McpPreviewOutcome =
@@ -60,7 +60,7 @@ export async function previewMcpServer(form: McpServerForm): Promise<McpPreviewO
   });
   const data = await res.json().catch(() => ({}));
 
-  if (res.status === 400 || res.status === 403) {
+  if ([400, 403, 501].includes(res.status)) {
     const reason = typeof data.detail === 'string' ? data.detail : 'MCP preview is not available.';
     return { kind: 'unavailable', reason };
   }

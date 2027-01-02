@@ -250,7 +250,7 @@ services:
     # org-bound signed tokens. sre-agent does; check other callers before enabling.
     requireSignedCredentialReads: false
     # MCP server preview runs a command chosen by the caller inside the config-service pod.
-    # Needs nodes with Linux 5.19+ and Landlock. See "MCP server preview" in SECURITY.md.
+    # Needs nodes with Linux 6.12+ and Landlock. See "MCP server preview" in SECURITY.md.
     mcpPreview:
       enabled: false
       allowedCommands: "npx,uvx"

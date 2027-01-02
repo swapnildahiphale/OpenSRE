@@ -3,15 +3,17 @@
     python -I mcp_sandbox.py WORKDIR COMMAND [ARG ...]
 
 A clean environment is not enough: the server has the same user as config-service,
-which can read /proc/<config-service>/environ and mounted secret files. Landlock stops
-both. Without Landlock the command is not started.
+which can read /proc/<config-service>/environ and mounted secret files, and can signal
+config-service. Landlock stops that. A seccomp filter stops changes to the limits and
+priority of other processes. If either is missing the command is not started.
 
-This process stays outside the sandbox as the supervisor, and kills everything the
+This process is the supervisor. It is out of the server's reach, and kills everything the
 server started before it exits. Standard library only: it runs as a script.
 """
 
 import ctypes
 import os
+import platform
 import resource
 import signal
 import struct
@@ -24,18 +26,29 @@ ENV_PREFIX = "MCP_PREVIEW_VAR_"
 CPU_SECONDS = 60
 MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_OPEN_FILES = 4096
+# Only matters if config-service cannot stop this process; it does so much earlier.
+MAX_SECONDS = 60
 
-# Rename across directories needs ABI 2 (Linux 5.19); package managers rely on it.
-MIN_LANDLOCK_ABI = 2
+# Before ABI 6 the server could signal its supervisor and outlive every limit.
+MIN_LANDLOCK_ABI = 6
 
 _READABLE = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc")
 _DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom")
 
 _CREATE_RULESET, _ADD_RULE, _RESTRICT_SELF = 444, 445, 446
 _EXECUTE, _WRITE_FILE, _READ_FILE, _READ_DIR = 1, 2, 4, 8
-_SCOPE_ABSTRACT_SOCKETS_AND_SIGNALS = 3
+_MOVE = 1 << 13
+_EVERY_RIGHT = (1 << 16) - 1
+_SCOPE_ABSTRACT_SOCKETS, _SCOPE_SIGNALS = 1, 2
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_SET_CHILD_SUBREAPER = 36
+_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER = 22, 2
+
+# machine: (audit architecture, prlimit64, calls that change the priority of any process)
+_SYSCALLS = {
+    "x86_64": (0xC000003E, 302, (141, 142, 144, 203, 251, 314)),
+    "aarch64": (0xC00000B7, 261, (140, 118, 119, 122, 30, 274)),
+}
 
 _libc = ctypes.CDLL(None, use_errno=True)  # pragma: allowlist secret
 
@@ -53,21 +66,24 @@ def landlock_abi() -> int:
     return max(0, _libc.syscall(_CREATE_RULESET, None, ctypes.c_size_t(0), 1))
 
 
-def confine(workdir: str) -> None:
-    """Allow reading the system directories and full use of ``workdir``, nothing else."""
+def unsupported_reason() -> str | None:
+    """Why this host cannot run the sandbox, for the caller to read."""
     abi = landlock_abi()
     if abi < MIN_LANDLOCK_ABI:
-        raise OSError("this kernel has no usable Landlock (Linux 5.19 or later needed)")
-    every_right = (1 << {2: 14, 3: 15, 4: 15}.get(abi, 16)) - 1
-    attributes = struct.pack("Q", every_right)
-    if abi >= 6:
-        attributes += struct.pack("QQ", 0, _SCOPE_ABSTRACT_SOCKETS_AND_SIGNALS)
+        return (
+            "MCP preview needs Linux 6.12 or later with Landlock enabled "
+            f"(Landlock ABI {MIN_LANDLOCK_ABI}). This host runs Linux {platform.release()} "
+            f"with Landlock ABI {abi}."
+        )
+    if platform.machine() not in _SYSCALLS:
+        return f"MCP preview does not support {platform.machine()} processors."
+    return None
+
+
+def _landlock(rules: list[tuple[str, int]], filesystem: int, scope: int) -> None:
+    attributes = struct.pack("QQQ", filesystem, 0, scope)
     size = ctypes.c_size_t(len(attributes))
     ruleset = _check(_libc.syscall(_CREATE_RULESET, attributes, size, 0))
-
-    rules = [(path, _READ_FILE | _READ_DIR | _EXECUTE) for path in _READABLE]
-    rules += [(path, _READ_FILE | _WRITE_FILE) for path in _DEVICES]
-    rules.append((workdir, every_right))
     for path, rights in rules:
         if not os.path.exists(path):
             continue
@@ -75,10 +91,49 @@ def confine(workdir: str) -> None:
         rule = struct.pack("=Qi", rights, parent)
         _check(_libc.syscall(_ADD_RULE, ruleset, 1, rule, 0))
         os.close(parent)
-
     _check(_libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
     _check(_libc.syscall(_RESTRICT_SELF, ruleset, 0))
     os.close(ruleset)
+
+
+def _protect_other_processes() -> None:
+    """Refuse (EPERM) changes to another process's limits, and to any priority."""
+    architecture, prlimit64, priority_calls = _SYSCALLS[platform.machine()]
+    load, equal, at_least, done = 0x20, 0x15, 0x35, 0x06
+    number, arch, first_argument = 0, 4, 16
+    allow, refuse = 0x7FFF0000, 0x00050001
+
+    # (operation, value, instructions to skip if the comparison holds, and if not)
+    checks = [(equal, call, None, 0) for call in priority_calls]
+    program = [
+        (load, arch, 0, 0),
+        (equal, architecture, 0, None),
+        (load, number, 0, 0),
+        (at_least, 0x40000000, None, 0),  # the x32 variants of every call
+        *checks,
+        (equal, prlimit64, 0, 2),
+        (load, first_argument, 0, 0),
+        (equal, 0, 0, None),
+        (done, allow, 0, 0),
+        (done, refuse, 0, 0),
+    ]
+    code = b""
+    for index, (operation, value, *skips) in enumerate(program):
+        to_refuse = len(program) - 2 - index
+        skips = [to_refuse if skip is None else skip for skip in skips]
+        code += struct.pack("HBBI", operation, *skips, value)
+    buffer = ctypes.create_string_buffer(code, len(code))
+    filter_program = struct.pack("@HP", len(program), ctypes.addressof(buffer))
+    _check(_libc.prctl(_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER, filter_program, 0, 0))
+
+
+def confine(workdir: str) -> None:
+    """Allow reading system files and full use of ``workdir``, nothing else."""
+    rules = [(path, _READ_FILE | _READ_DIR | _EXECUTE) for path in _READABLE]
+    rules += [(path, _READ_FILE | _WRITE_FILE) for path in _DEVICES]
+    rules.append((workdir, _EVERY_RIGHT))
+    _landlock(rules, _EVERY_RIGHT, _SCOPE_ABSTRACT_SOCKETS | _SCOPE_SIGNALS)
+    _protect_other_processes()
 
 
 def _limit_resources() -> None:
@@ -99,6 +154,7 @@ def _start(workdir: str, argv: list[str]) -> None:
     """In the child: confine, then become the server. Never returns."""
     try:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
         _limit_resources()
         confine(workdir)
         env = {k: v for k, v in os.environ.items() if not k.startswith(ENV_PREFIX)}
@@ -112,25 +168,17 @@ def _start(workdir: str, argv: list[str]) -> None:
         os._exit(126)
 
 
-def _children() -> list[int]:
-    found = []
-    for entry in os.listdir("/proc"):
-        if entry.isdigit():
-            try:
-                with open(f"/proc/{entry}/stat") as stat:
-                    parent = int(stat.read().rpartition(")")[2].split()[1])
-            except (OSError, IndexError, ValueError):
-                continue
-            if parent == os.getpid():
-                found.append(int(entry))
-    return found
-
-
 def _kill_all() -> None:
-    """Kill every descendant. Orphans come back to this process, the subreaper."""
+    """Kill every descendant at once, so that none can fork its way out.
+
+    -1 means every process this one may signal: the supervisor's own signal scope limits
+    that to its descendants. Orphans are waited for here because it is the subreaper.
+    """
+    try:
+        os.kill(-1, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     while True:  # pragma: allowlist secret
-        for pid in _children():
-            os.kill(pid, signal.SIGKILL)
         try:
             os.wait()
         except ChildProcessError:
@@ -139,8 +187,14 @@ def _kill_all() -> None:
 
 def main() -> None:
     workdir, argv = sys.argv[1], sys.argv[2:]
+    if reason := unsupported_reason():
+        sys.exit(reason)
     _check(_libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0))
+    # For _kill_all. Landlock forbids moving files between directories unless told otherwise.
+    _landlock([("/", _MOVE)], _MOVE, _SCOPE_SIGNALS)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGALRM, lambda *_: sys.exit(142))
+    signal.alarm(MAX_SECONDS)
     try:
         server = os.fork()
         if server == 0:
@@ -150,6 +204,7 @@ def main() -> None:
         os.close(1)
         os.waitpid(server, 0)
     finally:
+        signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         _kill_all()
 

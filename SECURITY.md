@@ -229,14 +229,15 @@ OpenSRE agents execute commands against your infrastructure (kubectl, AWS CLI, e
 | Who | `ADMIN_TOKEN`, an org admin token, or an OIDC admin. A team login gets 403, and the console says so |  <!-- pragma: allowlist secret -->
 | Command | A bare name from `MCP_PREVIEW_ALLOWED_COMMANDS` (default `npx,uvx`), looked up in the system directories. No shell |  <!-- pragma: allowlist secret -->
 | Environment | `PATH`, `HOME`, `TMPDIR`, `LANG` and the variables in the request. Nothing from config-service |
-| Files and processes | Landlock: read system directories, write one temporary directory that is deleted afterwards. `/repo/.env`, `/app`, Kubernetes service account tokens and the environment of config-service are out of reach |
-| Limits | 30 seconds in total, 1 MB of output, 60 seconds of CPU per process, 256 MB per file, 2 previews at a time. Every process the server started is killed at the end |
+| Reading and writing files | Landlock: read system directories (`/usr`, `/etc`, `/lib`, ...) and `/proc`, write one temporary directory that is deleted afterwards. The contents of `/repo/.env`, `/app` and Kubernetes service account tokens cannot be read or changed |
+| Other processes | Landlock signal scope and a seccomp filter: no signals to config-service, to other previews or to the process that enforces the limits, and no change to their limits or priority. Their environment cannot be read |
+| Limits | 30 seconds to list the tools, 1 MB of output, 60 seconds of CPU per process, 256 MB per file, 2 previews at a time. Then every process the server started is killed, also one that detached itself |
 
-It needs Linux 5.19 or later with Landlock. Where that is missing, nothing is started and the preview returns an error.
+It needs **Linux 6.12 or later with Landlock enabled** (Landlock ABI 6), on x86-64 or arm64. On older kernels a server could stop the process that enforces the limits and keep running. There, nothing is started: preview answers 501 and names the kernel it needs and the one it found.
 
 **The command allowlist is not a sandbox.** `npx` and `uvx` download and run any package, and `npx -c` runs shell code. The list keeps out tools you did not intend; Landlock and the clean environment are what protect the secrets. Adding `python3`, `node` or `sh` saves the download step for someone with an admin login, and allows servers that are already installed.  <!-- pragma: allowlist secret -->
 
-**What it does not stop:** the process has config-service's network access, so it can reach the internet, other services in the cluster and, where nothing blocks it, the cloud metadata address. Memory and total disk use are limited only by the container. On kernels before 6.12 it can also send signals to config-service, and before 6.2 truncate files that config-service owns. Restrict egress with a NetworkPolicy, or keep preview off and add servers without it: the console saves them without a tool list.
+**What it does not stop:** the process has config-service's network access, so it can reach the internet, other services in the cluster and, where nothing blocks it, the cloud metadata address. Memory and total disk use are limited only by the container. Restrict egress with a NetworkPolicy, or keep preview off and add servers without it: the console saves them without a tool list.
 
 The Preview Tools button is on a team page, which an `ADMIN_TOKEN` or org admin token login cannot open. Those admins call the API; see [config_service/README.md](config_service/README.md#mcp-server-preview).  <!-- pragma: allowlist secret -->
 

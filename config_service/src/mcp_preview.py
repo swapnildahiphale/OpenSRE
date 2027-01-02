@@ -12,7 +12,7 @@ import sys
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import IO, Any, AsyncIterator, Dict, List
+from typing import IO, Any, AsyncIterator, Dict, List, Optional
 
 import anyio
 import anyio.to_thread
@@ -40,6 +40,10 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _running = 0
 
 
+class PreviewUnavailable(RuntimeError):
+    """This deployment cannot run previews safely. The message is for the caller."""
+
+
 def preview_enabled() -> bool:
     value = os.getenv("MCP_PREVIEW_ENABLED", "")
     return value.strip().lower() in ("1", "true", "yes", "on")  # pragma: allowlist secret
@@ -48,6 +52,11 @@ def preview_enabled() -> bool:
 def allowed_commands() -> List[str]:
     value = os.getenv("MCP_PREVIEW_ALLOWED_COMMANDS", DEFAULT_ALLOWED_COMMANDS)  # pragma: allowlist secret
     return [name.strip() for name in value.split(",") if name.strip()]
+
+
+def unavailable_reason() -> Optional[str]:
+    """Why no MCP server may be started here, whatever the request."""
+    return mcp_sandbox.unsupported_reason()
 
 
 def check_request(command: str, args: List[str], env_vars: Dict[str, str]) -> None:
@@ -193,9 +202,12 @@ async def preview_mcp_server(
 ) -> Dict[str, Any]:
     """Return ``{"success", "tools"}`` or ``{"success", "error", "error_details"}``.
 
-    Raises ValueError for a request that ``check_request`` refuses.
+    Raises PreviewUnavailable where no server may be started, and ValueError for a
+    request that ``check_request`` refuses.
     """
     global _running
+    if reason := unavailable_reason():
+        raise PreviewUnavailable(reason)
     check_request(command, args, env_vars)
     executable = shutil.which(command, path=_PATH)
     if executable is None:

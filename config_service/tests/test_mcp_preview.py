@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -12,11 +13,12 @@ from src import mcp_preview, mcp_sandbox
 from tests.test_tenant_auth import bearer, ctx  # noqa: F401
 
 URL = "/api/v1/team/mcp-servers/preview"
+ROOT = str(Path(mcp_sandbox.__file__).parents[1])
 SUPER = "unit-test-admin"  # pragma: allowlist secret
 SECRET_NAMES = ("ADMIN_TOKEN", "ENCRYPTION_KEY", "DATABASE_URL")  # pragma: allowlist secret
 needs_landlock = pytest.mark.skipif(
     mcp_sandbox.landlock_abi() < mcp_sandbox.MIN_LANDLOCK_ABI,
-    reason="needs Linux 5.19+ with Landlock",
+    reason="needs Linux 6.12+ with Landlock",
 )
 
 # A real stdio MCP server whose one tool describes what the process could see.
@@ -46,6 +48,8 @@ for line in sys.stdin:
 def enabled(monkeypatch):
     monkeypatch.setenv("MCP_PREVIEW_ENABLED", "true")  # pragma: allowlist secret
     monkeypatch.setenv("MCP_PREVIEW_ALLOWED_COMMANDS", "python3,sh")
+    # This checkout belongs to whoever runs the tests; the image's files do not.
+    monkeypatch.setattr(mcp_preview, "unavailable_reason", lambda: None)
 
 
 @pytest.fixture()
@@ -124,6 +128,7 @@ def test_default_allowlist_refuses_other_commands(  # pragma: allowlist secret
 ):
     monkeypatch.setenv("MCP_PREVIEW_ENABLED", "true")  # pragma: allowlist secret
     monkeypatch.delenv("MCP_PREVIEW_ALLOWED_COMMANDS", raising=False)
+    monkeypatch.setattr(mcp_preview, "unavailable_reason", lambda: None)
     response = ctx.post(URL, json=body(command), headers=bearer(SUPER))
     assert response.status_code == 400
     assert "npx, uvx" in response.json()["detail"]
@@ -213,16 +218,69 @@ def test_error_output_cannot_be_redirected_to_a_secret_file(enabled, tmp_path):
     assert "TOP-SECRET" not in json.dumps(run("-c", code, str(secret)))
 
 
+# What a server could do to outlive its limits or to slow config-service down.
+TAMPER = """
+import os, resource, signal, sys
+pid = int(sys.argv[1])
+sleeping = os.sched_param(0)
+done = []
+for name, call in {
+    "kill": lambda p: os.kill(p, signal.SIGSTOP),
+    "limits": lambda p: resource.prlimit(p, resource.RLIMIT_CPU, (1, 1)),
+    "nice": lambda p: os.setpriority(os.PRIO_PROCESS, p, 19),
+    "nice all": lambda p: os.setpriority(os.PRIO_USER, 0, 19),
+    "idle": lambda p: os.sched_setscheduler(p, os.SCHED_IDLE, sleeping),
+    "affinity": lambda p: os.sched_setaffinity(p, {0}),
+}.items():
+    for target in (pid, os.getppid()):
+        try:
+            call(target)
+            done.append(name)
+        except PermissionError:
+            pass
+resource.prlimit(0, resource.RLIMIT_NOFILE)
+sys.exit(f"done={done}")
+"""
+
+
+@needs_landlock
+def test_server_cannot_touch_its_supervisor_or_the_service(enabled):
+    with subprocess.Popen(["sleep", "30"]) as service:
+        details = run("-c", TAMPER, str(service.pid))["error_details"]
+        service.kill()
+    assert "done=[]" in details
+
+
+@needs_landlock
+def test_supervisor_ends_without_being_told(tmp_path):
+    code = (
+        "import sys; from src import mcp_sandbox as s; s.MAX_SECONDS = 1; "
+        "s.main()"
+    )
+    marker = f"4444.{os.getpid()}"
+    argv = [sys.executable, "-c", code, str(tmp_path), "/bin/sh", "-c", f"sleep {marker} & wait"]
+    ended = subprocess.run(argv, env={"PYTHONPATH": ROOT, "PATH": "/usr/bin:/bin"}, timeout=10)
+    assert ended.returncode == 142
+    assert alive(marker) == []
+
+
+@pytest.mark.parametrize("abi", [0, 2, 5])
+def test_old_kernels_are_refused_with_the_version_needed(ctx, monkeypatch, not_started, abi):  # noqa: F811
+    monkeypatch.setenv("MCP_PREVIEW_ENABLED", "on")
+    monkeypatch.setattr(mcp_sandbox, "landlock_abi", lambda: abi)
+    response = ctx.post(URL, json=body("npx"), headers=bearer(SUPER))
+    assert response.status_code == 501
+    assert "Linux 6.12 or later" in response.json()["detail"]
+    assert f"Landlock ABI {abi}." in response.json()["detail"]
+
+
 def test_nothing_starts_without_landlock(tmp_path):
     marker = tmp_path / "ran"
-    root = str(Path(mcp_sandbox.__file__).parents[1])
-    code = (
-        "import sys; from src import mcp_sandbox as s; s.landlock_abi = lambda: 0; "
-        "s._start(sys.argv[1], sys.argv[2:])"
-    )
+    code = "from src import mcp_sandbox as s; s.landlock_abi = lambda: 5; s.main()"
     argv = [sys.executable, "-c", code, str(tmp_path), "/bin/sh", "-c", f"touch {marker}"]
-    status = os.spawnve(os.P_WAIT, argv[0], argv, {"PYTHONPATH": root})
-    assert status == 126
+    refused = subprocess.run(argv, env={"PYTHONPATH": ROOT}, stderr=subprocess.PIPE)
+    assert refused.returncode == 1
+    assert b"Linux 6.12 or later" in refused.stderr
     assert not marker.exists()
 
 
@@ -248,6 +306,24 @@ def test_processes_left_by_a_finished_server_are_killed(enabled):
     result = run("-c", script, command="sh")
     assert not result["success"]
     assert alive(marker) == []
+
+
+@needs_landlock
+def test_processes_that_keep_forking_are_killed(enabled, monkeypatch):
+    monkeypatch.setattr(mcp_preview, "TIMEOUT_SECONDS", 2)
+    # One process at a time, each replaced by its child. Ends after 15 s if all else fails.
+    code = (
+        "import os, time\nend = time.time() + 15\n"
+        "if os.fork() == 0:\n"
+        "    while time.time() < end:\n"
+        "        if os.fork(): os._exit(0)\n"
+        "    os._exit(0)\n"
+        "time.sleep(15)"
+    )
+    marker = f"#4545.{os.getpid()}\n"
+    assert run("-c", marker + code)["error"] == "Connection timeout"
+    time.sleep(0.3)
+    assert alive(marker.strip()) == []
 
 
 @needs_landlock

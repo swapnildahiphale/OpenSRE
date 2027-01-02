@@ -1972,6 +1972,8 @@ async def preview_mcp_server(
         result = await mcp_preview.preview_mcp_server(
             command=body.command, args=body.args, env_vars=body.env_vars
         )
+    except mcp_preview.PreviewUnavailable as error:
+        raise HTTPException(status_code=501, detail=str(error))
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
 

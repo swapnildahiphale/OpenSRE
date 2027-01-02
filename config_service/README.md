@@ -52,6 +52,7 @@ Generate `INTERNAL_SERVICE_SECRET` with `openssl rand -hex 32`. Generate `ENCRYP
 | 401 | No valid login |
 | 403 | A team login, or preview is disabled. `detail` says which |
 | 400 | The command or a variable name is not allowed |
+| 501 | This deployment cannot run previews safely: the kernel is older than Linux 6.12. `detail` names both |
 | 200, `success: false` | The server was started and did not list its tools. `error_details` ends with its error output |
 
 ```bash
@@ -61,7 +62,7 @@ curl -X POST "$CONFIG_SERVICE_URL/api/v1/team/mcp-servers/preview" \
   -d '{"name": "time", "command": "uvx", "args": ["mcp-server-time"]}'
 ```
 
-The process runs in `src/mcp_sandbox.py`. Limits and remaining risks: [SECURITY.md](../SECURITY.md#mcp-server-preview).
+The process runs in `src/mcp_sandbox.py`. It needs Linux 6.12 or later with Landlock. Limits and remaining risks: [SECURITY.md](../SECURITY.md#mcp-server-preview).
 
 ## Key behaviors
 
