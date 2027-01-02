@@ -84,6 +84,8 @@ from skill_files import (
 from tool_output_sanitize import sanitize_tool_end_payload
 from tool_policy import CLI_SETTINGS, ToolPolicy
 from untrusted_content import (
+    SUMMARY_INSTRUCTIONS,
+    SUMMARY_NOTE,
     UNTRUSTED_CONTENT_POLICY,
     escape_mentions,
     label_tool_output,
@@ -1362,6 +1364,10 @@ class InteractiveAgentSession:
                 "PostCompact": [
                     HookMatcher(hooks=[self._async_post_compact], timeout=HOOK_TIMEOUT_SECONDS)
                 ],
+                # The CLI starts the session again after it compacts any agent.
+                "SessionStart": [
+                    HookMatcher(matcher="compact", hooks=[self._async_after_compaction])
+                ],
             },
             # Truthy guard is intentional: empty/blank id must never be forwarded
             # as --resume (empty string and None both mean "no prior session").
@@ -1746,13 +1752,16 @@ class InteractiveAgentSession:
 
     async def _async_pre_compact(self, input_data, tool_use_id, context):
         if await self._compaction_guard.compaction_started():
-            return {}
+            return {"systemMessage": SUMMARY_INSTRUCTIONS}
         reason = "Files could not be kept out of the summary of the conversation."
         return {"decision": "block", "reason": reason}
 
     async def _async_post_compact(self, input_data, tool_use_id, context):
         await self._compaction_guard.compaction_ended()
         return {}
+
+    async def _async_after_compaction(self, input_data, tool_use_id, context):
+        return _hook_output("SessionStart", {"additionalContext": SUMMARY_NOTE})
 
     def _build_user_yield(self, content):
         """Return SDK user message dict for the streaming input generator.
