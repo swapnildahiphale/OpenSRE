@@ -9,13 +9,17 @@ tell that text from its instructions. They do not enforce anything by themselves
 import re
 import secrets
 
-# Tags that this platform or the Claude CLI uses to mark trusted or delimited text.
+# Tags that this platform or the Claude CLI uses to mark trusted or delimited text. The
+# possessive quantifier matters: with "\s*", "<" and many spaces take quadratic time.
 _RESERVED_TAG = re.compile(
-    r"<(?=\s*/?\s*(?:untrusted[_-]data|system[_-]reminder|task[_-]notification"
+    r"<(?!<)(?=[\s/]*+(?:untrusted[_-]data|system[_-]reminder|task[_-]notification"
     r"|(?:agent|teammate|user)[_-]message|command[_-](?:name|message|args)"
     r"|local[_-]command[_-]\w+|tool[_-]use[_-]error|persisted[_-]output)\b)",  # pragma: allowlist secret
     re.IGNORECASE,
 )
+
+# The model never gets this much of one text. The limit bounds the time to escape it.
+MAX_TEXT_LENGTH = 1_000_000
 
 UNTRUSTED_CONTENT_POLICY = (
     "\n\n## Untrusted content\n\n"
@@ -51,7 +55,13 @@ _NO_EXTERNAL_CONTENT = frozenset(
 
 
 def _escape(text: str) -> str:
+    if len(text) > MAX_TEXT_LENGTH:
+        text = text[:MAX_TEXT_LENGTH] + _shortened_note(MAX_TEXT_LENGTH, len(text))
     return _RESERVED_TAG.sub("&lt;", text)
+
+
+def _shortened_note(shown: int, total: int) -> str:
+    return f"\n[Shortened by the platform: {shown:,} of {total:,} characters are shown.]"
 
 
 def wrap_untrusted(text: str, source: str) -> str:

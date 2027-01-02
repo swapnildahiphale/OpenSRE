@@ -130,7 +130,8 @@ def _extract_images_from_text(text: str) -> tuple[str, list]:
     """
     # Match markdown images: ![alt text](path)
     # Path must look local (not http/https)
-    pattern = r"!\[([^\]]*)\]\(([^)]+)\)"
+    # Excluding the opening brackets keeps the time linear on text full of them.
+    pattern = r"!\[([^\[\]]*+)\]\(([^()]++)\)"
 
     images = []
 
@@ -231,7 +232,7 @@ def _extract_files_from_text(text: str) -> tuple[str, list]:
     # Match markdown links: [text](path)
     # But NOT images which start with !
     # We use negative lookbehind to exclude ![...](...)
-    pattern = r"(?<!!)\[([^\]]+)\]\(([^)]+)\)"
+    pattern = r"(?<!!)\[([^\[\]]++)\]\(([^()]++)\)"
 
     files = []
 
@@ -1649,9 +1650,11 @@ class InteractiveAgentSession:
         path = str((input_data.get("tool_input") or {}).get("file_path") or "")
         if tool_name == "Read" and is_shipped_skill_file(path, self._cwd):
             return {}
-        return _hook_output(
-            "PostToolUse", label_tool_output(tool_name, input_data.get("tool_response"))
+        # In a thread, so that a large output does not hold up other sessions.
+        fields = await asyncio.to_thread(
+            label_tool_output, tool_name, input_data.get("tool_response")
         )
+        return _hook_output("PostToolUse", fields)
 
     async def _async_post_tool_use_failure(self, input_data, tool_use_id, context):
         self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
