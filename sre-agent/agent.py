@@ -88,6 +88,7 @@ from untrusted_content import (
     SUMMARY_INSTRUCTIONS,
     SUMMARY_NOTE,
     UNTRUSTED_CONTENT_POLICY,
+    escape_command,
     escape_mentions,
     escape_skill_commands,
     label_tool_output,
@@ -1769,7 +1770,9 @@ class InteractiveAgentSession:
         return _hook_output("SessionStart", {"additionalContext": SUMMARY_NOTE})
 
     def _escape_prompt(self, text: str) -> str:
-        return escape_skill_commands(escape_mentions(text), self._disabled_skills)
+        text = escape_skill_commands(escape_mentions(text), self._disabled_skills)
+        # A command can load a skill without the Skill tool, so without a check.
+        return text if self._may_use_skills() else escape_command(text)
 
     def _build_user_yield(self, content):
         """Return SDK user message dict for the streaming input generator.

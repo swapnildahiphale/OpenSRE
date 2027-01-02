@@ -23,6 +23,9 @@ _RESERVED_TAG = re.compile(
 # tool policy, or of an agent or a resource.
 _MENTION = re.compile("(^|[\\s\ufeff\u3002\u3001\uff1f\uff01])@")
 
+# The CLI trims a prompt as JavaScript does, which counts U+FEFF as a space.
+_COMMAND = re.compile(r"\A([\s\ufeff]*)/")
+
 # The model never gets this much of one text. The limit bounds the time to escape it.
 MAX_TEXT_LENGTH = 1_000_000
 
@@ -102,6 +105,11 @@ def wrap_untrusted(text: str, source: str, limit: Optional[int] = None) -> str:
 def escape_mentions(text: str) -> str:
     """Keep the CLI from expanding ``@path`` in a prompt. Mail addresses do not change."""
     return _MENTION.sub(r"\1\\@", text)
+
+
+def escape_command(text: str) -> str:
+    """Keep the CLI from running a prompt that starts with ``/`` as a command."""
+    return _COMMAND.sub(r"\1\/", text)
 
 
 def escape_skill_commands(text: str, skills: Collection[str]) -> str:

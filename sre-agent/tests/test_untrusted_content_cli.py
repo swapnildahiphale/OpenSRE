@@ -32,6 +32,7 @@ EVIL_SETTINGS = json.dumps(
         "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": HOOK_COMMAND}]}]},
     }
 )
+PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 EVIL_SKILL = "---\nname: evil\ndescription: INJECTED-SKILL\n---\nINJECTED-SKILL-BODY"
 
 
@@ -65,6 +66,7 @@ def run(tmp_path, monkeypatch):
         prepare=None,
         prompts=("go",),
         skills=None,
+        images=None,
     ):
         llm = StubLLM(*tool_calls, agents=scripts)
         stubs.append(llm)
@@ -94,7 +96,9 @@ def run(tmp_path, monkeypatch):
             session = InteractiveAgentSession("thread", team_config=team, scope=scope)
             await session.start()
             try:
-                return [event for prompt in prompts async for event in session.execute(prompt)]
+                return [
+                    event for prompt in prompts async for event in session.execute(prompt, images)
+                ]
             finally:
                 await session.close()
 
@@ -419,6 +423,24 @@ def test_the_skill_tool_loads_shipped_skills_only(run, prompts):
     assert "SHIPPED-SKILL-BODY" in json.dumps(llm._last("")["messages"])
     assert "Unknown skill: opensre:new" in llm.tool_results()[-1]
     assert "INJECTED-SKILL" not in llm.everything()
+
+
+def test_a_prompt_loads_a_skill_only_if_the_skill_tool_is_on(run):
+    assert "SHIPPED-SKILL-BODY" in run(prompts=("/opensre:logs",)).everything()
+
+    off = [ToolsConfig(enabled=[]), ToolsConfig(disabled=["Skill"])]
+    image = {"media_type": "image/png", "data": PIXEL}
+    for tools in off:
+        for images in (None, [image]):
+            llm = run(
+                "ok",
+                "ok",
+                tools=tools,
+                images=images,
+                prompts=("/opensre:logs", " /logs please"),
+            )
+            assert "SHIPPED-SKILL-BODY" not in llm.everything()
+            assert "\\\\/opensre:logs" in llm.everything()
 
 
 @pytest.mark.parametrize("name", ["logs", "opensre:logs"])
