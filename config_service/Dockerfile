@@ -5,7 +5,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN useradd -m -u 1000 appuser
+# An MCP preview runs as appuser and could chmod anything appuser owns, so appuser owns
+# nothing: not even its home, where libpq looks for certificates. Temporary files go to
+# /scratch, which appuser can use but not list, so previews cannot find each other.
+RUN useradd -M -u 1000 appuser && \
+    install -d /home/appuser && \
+    install -d -g appuser -m 1730 /scratch
 
 # Install Node.js (required for MCP preview functionality)
 RUN apt-get update && apt-get upgrade -y && \
@@ -43,10 +48,13 @@ COPY alembic.ini /app/alembic.ini
 COPY scripts /app/scripts
 COPY templates /app/templates
 
-RUN chown -R appuser:appuser /app
+RUN chmod -R a+rX,go-w /app
+# Fails the build if appuser owns anything.
+RUN test -z "$(find / -xdev -path /proc -prune -o -user appuser -print | tee /dev/stderr)"
 USER appuser
 
-ENV PYTHONPATH=/app
+ENV PYTHONPATH=/app \
+    TMPDIR=/scratch
 
 EXPOSE 8080
 

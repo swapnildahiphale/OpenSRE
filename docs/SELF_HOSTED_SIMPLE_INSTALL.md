@@ -210,6 +210,8 @@ Before upgrading, check the two Secrets. Changing one key with `kubectl patch` k
 2. Upgrade config-service first, then the agent and web UI, then anything else that calls config-service. Use images built from the same release: an older agent identifies its team with headers only, which config-service now refuses with 401.
 3. Check the pods.
 
+**MCP server preview:** config-service `v1.2.8` and older let any team token run commands in the pod. Only a newer release has the switch that turns this off; see [MCP server preview](#mcp-server-preview-optional) for what to do until you run one.
+
 What a missing value looks like:
 
 | Problem | Result |
@@ -234,6 +236,18 @@ There is no re-encryption tool. Restore the old key, or enter each credential ag
 Integration values in a team's config (the config editor) are not encrypted with this key and are not affected.
 
 Callers read one org's credentials with a signed, short-lived token (see `config_service/README.md`). Set `services.configService.requireSignedCredentialReads: true` to refuse the raw shared secret there. The agent supports this; leave it off while a caller that sends the raw secret still reads credentials. <!-- pragma: allowlist secret -->
+
+## MCP server preview (optional)
+
+**This needs a config-service release newer than `v1.2.8`** (one that contains `config_service/src/mcp_sandbox.py`). **`v1.2.8` and older, which this profile pins, have no switch: preview is always on, and any team token can run commands in the config-service pod.** `mcpPreview.enabled: false` has no effect there.
+
+If you run `v1.2.8` or older, act now:
+
+1. Upgrade config-service. Until a newer image is published, build it from `config_service/` on a commit that has that file, and set `services.configService.image`.
+2. If you cannot upgrade yet, refuse these two paths in your ingress or proxy: `/api/team/mcp-servers/preview` (web console) and `/api/v1/team/mcp-servers/preview` (config-service, if it is reachable from outside).
+3. The ingress does not stop callers inside the cluster. Let only the OpenSRE pods reach config-service port 8080 (NetworkPolicy), and treat every team token as access to config-service's secrets.
+
+With a newer release, "Preview Tools" in the web console is off after an install or upgrade. MCP servers can still be added; they are saved without a tool list. To let admins use preview, set `services.configService.mcpPreview.enabled: true`. Nodes need Linux 6.12 or later with Landlock; on older ones preview answers 501 and starts nothing. It does the same if user 1000 owns a file on a writable volume you add to the pod. A pod cannot limit its own number of processes, so also set `podPidsLimit` in the kubelet configuration. Preview runs commands inside the config-service pod, so read [SECURITY.md](../SECURITY.md#mcp-server-preview) first.  <!-- pragma: allowlist secret -->
 
 ## Neo4j backups (optional)
 

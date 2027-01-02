@@ -153,6 +153,8 @@ Use this checklist before exposing any OpenSRE deployment beyond a personal lapt
 - [ ] Sandbox mode only: **`SANDBOX_TOKEN_SECRET`** set on sre-agent and sandbox-router, 32+ characters and different from `INVESTIGATE_AUTH_TOKEN`. Neither value may be added to a sandbox pod; each sandbox gets its own derived credential.
 - [ ] Sandbox mode only: a NetworkPolicy controller enforces the sandbox ingress policies, and `services.agent.sandbox.directK8s` stays `false`. When it is on, sandboxes get a Kubernetes token: give it no access to the sandbox namespace. Reading `secrets` there exposes every sandbox's JWT, team token and credentials (and the warm pool's `SANDBOX_TOKEN_SECRET`), and `pods/exec` or creating pods is equivalent.
 - [ ] Sandbox mode only: the sandbox namespace holds one Secret per direct sandbox (label `component=sandbox-credentials`). Limit who can read Secrets there, and enable encryption at rest for them. Run agent-sandbox v0.1.1 or a later supported version: v0.1.0 leaves these Secrets behind when a sandbox expires.
+- [ ] config-service is newer than `v1.2.8`, or the [MCP preview route is blocked](#mcp-server-preview).
+- [ ] `MCP_PREVIEW_ENABLED` is unset or `false` on config-service, unless you need it and have read [MCP server preview](#mcp-server-preview).
 - [ ] `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV` is unset everywhere outside developer workstations. <!-- pragma: allowlist secret -->
 - [ ] Sandbox mode with k8s-gateway: sandboxes never get `INTERNAL_SERVICE_SECRET`. They reach the gateway through sandbox-router with a token limited to their own org for 24 hours; deleting the sandbox does not revoke it. The gateway itself must check `X-Internal-Service` and that the `cluster_id` belongs to the org.
 - [ ] Agent port (8001/8000) not published to `0.0.0.0`; all traffic enters via the proxy.
@@ -217,6 +219,46 @@ OpenSRE agents execute commands against your infrastructure (kubectl, AWS CLI, e
 - Secrets never touch the agent (injected by proxy)
 - Approval workflows for critical operations
 - Full audit trail of all actions
+
+### MCP server preview
+
+"Preview Tools" in the web console (`POST /api/v1/team/mcp-servers/preview`) starts an MCP server inside config-service and lists its tools. The caller chooses the command, so **whoever may use it can run code in that container**.
+
+**The controls below need a config-service release newer than `v1.2.8`** (one that contains `config_service/src/mcp_sandbox.py`). `v1.2.8` and older have none of them: preview is always on, `MCP_PREVIEW_ENABLED` is ignored, and any team token can run commands and read config-service's secrets. If you run one of these, upgrade or [block the route](docs/SELF_HOSTED_SIMPLE_INSTALL.md#mcp-server-preview-optional) now.
+
+| Control | Behaviour |
+|---|---|
+| Off by default | HTTP 403 until `MCP_PREVIEW_ENABLED=true` (Helm: `services.configService.mcpPreview.enabled`) |  <!-- pragma: allowlist secret -->
+| Who | `ADMIN_TOKEN`, an org admin token, or an OIDC admin. A team login gets 403, and the console says so |  <!-- pragma: allowlist secret -->
+| Command | A bare name from `MCP_PREVIEW_ALLOWED_COMMANDS` (default `npx,uvx`), looked up in the system directories. No shell |  <!-- pragma: allowlist secret -->
+| Environment | `PATH`, `HOME`, `TMPDIR`, `LANG` and the variables in the request. Nothing from config-service |
+| Reading and writing files | Landlock: read system directories (`/usr`, `/etc`, `/lib`, ...) and a few machine-wide `/proc` files, write one temporary directory that is deleted afterwards, or at the next start if config-service was killed. The contents of `/repo/.env`, `/app` and Kubernetes service account tokens cannot be read or changed |
+| Permissions, owners and times of files | Landlock does not cover `chmod`, `chown` and `utime`, so file ownership does: only the owner can change permissions, owners or set a chosen time. Setting the current time (plain `touch`) needs only write permission, so on directories that every user can write to, such as `/tmp` and `/scratch`, it works and changes the timestamp of the directory, nothing else. The service user (`appuser`) owns nothing in the image, not even its home directory, where the PostgreSQL client looks for certificates. Docker Compose mounts the repo and `config_service/config` read-only while preview is on. Before each preview, config-service checks every writable mount. If the service user owns anything there, outside the directory for temporary files, preview answers 501 and names the path |
+| Other processes | Landlock signal scope and a seccomp filter: no signals to config-service, to other previews or to the process that enforces the limits, and no change to their limits or priority. Their environment and arguments cannot be read |
+| Shared memory, semaphores, message queues, kernel keyrings | Refused by the seccomp filter (System V, POSIX queues, `keyctl`), because they would stay after the server is killed. POSIX shared memory is a file in `/dev/shm`, which Landlock refuses |
+| Limits | 30 seconds to list the tools, 1 MB of output, 60 seconds of CPU per process, 256 MB per file, 2 previews at a time. Then every process the server started is killed, also one that detached itself |
+| Number of processes | Docker Compose: 512, shared with config-service (`pids_limit`). Kubernetes: a pod cannot set this, so set `podPidsLimit` in the kubelet configuration |
+
+What `appuser` can still write to in the image, apart from `/proc`, `/sys` and devices:
+
+| Path | Why a preview cannot misuse it |
+|---|---|
+| `/scratch` (`TMPDIR`) | Temporary files only; nothing is configured or loaded from it. Owned by root, so its permissions are fixed. Each preview can write only its own directory. `appuser` may not list `/scratch`, so a preview cannot find the directory of another one |
+| `/tmp`, `/var/tmp`, `/run/lock`, `/dev/shm`, `/dev/mqueue` | Writable for every user, owned by root and empty; config-service does not use them. Landlock refuses writing to them, the seccomp filter refuses message queues, and only root can change their permissions. A preview can update the timestamp of these directories and of `/scratch` |
+
+It needs **Linux 6.12 or later with Landlock enabled** (Landlock ABI 6), on x86-64 or arm64. On older kernels a server could stop the process that enforces the limits and keep running. There, nothing is started: preview answers 501 and names the kernel it needs and the one it found.
+
+**The command allowlist is not a sandbox.** `npx` and `uvx` download and run any package, and `npx -c` runs shell code. The list keeps out tools you did not intend; Landlock and the clean environment are what protect the secrets. Adding `python3`, `node` or `sh` saves the download step for someone with an admin login, and allows servers that are already installed.  <!-- pragma: allowlist secret -->
+
+**What it does not stop:** the process has config-service's network access, so it can reach the internet, other services in the cluster and, where nothing blocks it, the cloud metadata address. Memory and total disk use are limited only by the container, and Docker Compose sets no limit for either. A server that uses up the processes or memory of the container disturbs config-service until the preview ends. Deleting a very large number of files can keep the request open beyond the 30 seconds. Restrict egress with a NetworkPolicy, or keep preview off and add servers without it: the console saves them without a tool list.
+
+**Pass API keys as environment variables, not as arguments.** Previews cannot see each other's arguments, but anyone who can list processes on the host or in the container can.
+
+**Docker Compose with `CONFIG_MODE` set:** console edits to integrations, prompts, skills and the model are normally written back to `.env` and `config_service/config/`. While preview is on, those mounts are read-only. The edits work until config-service restarts and are then lost; the log says the file `is read-only, so this change is only in the database`.
+
+The Preview Tools button is on a team page, which an `ADMIN_TOKEN` or org admin token login cannot open. Those admins call the API; see [config_service/README.md](config_service/README.md#mcp-server-preview).  <!-- pragma: allowlist secret -->
+
+Saved MCP servers are configuration only. No OpenSRE service starts them.
 
 ### LLM Prompt Injection
 

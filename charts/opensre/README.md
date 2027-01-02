@@ -47,6 +47,8 @@ The render fails when a pod would reference a secret that has no source:
 
 `services.configService.requireSignedCredentialReads: true` makes config-service refuse the raw shared secret on credential reads; turn it on once every caller sends signed service tokens (`config_service/README.md`). <!-- pragma: allowlist secret -->
 
+**MCP server preview** is off, if the config-service image is newer than `v1.2.8`. **`v1.2.8` and older ignore the settings below and let any team token run commands in the pod**: upgrade, or [block the route](../../docs/SELF_HOSTED_SIMPLE_INSTALL.md#mcp-server-preview-optional) now. `services.configService.mcpPreview.enabled: true` lets admins start MCP servers inside the config-service pod; `mcpPreview.allowedCommands` (default `npx,uvx`) limits which commands. It needs no secret, so External Secrets does not change. The chart always sets `MCP_PREVIEW_ENABLED` and `MCP_PREVIEW_ALLOWED_COMMANDS`, so the same keys in `opensre-config-service-env` have no effect. Nodes need Linux 6.12 or later with Landlock; on older nodes preview answers 501 and starts nothing. It does the same if user 1000 owns a file on a writable volume you add to the pod, so mount extra files read-only. A pod cannot limit its own number of processes, so set `podPidsLimit` in the kubelet configuration. Read [MCP server preview](../../SECURITY.md#mcp-server-preview) first.  <!-- pragma: allowlist secret -->
+
 **k8s-gateway**: `/api/v1/internal/k8s-clusters/*` now requires `X-Internal-Service`. The chart passes `INTERNAL_SERVICE_SECRET` to the gateway, but the gateway image must be a version that sends it.
 
 Optional (single-tenant/dev):

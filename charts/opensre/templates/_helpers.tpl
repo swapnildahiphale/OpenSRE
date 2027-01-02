@@ -50,3 +50,12 @@ Wall-clock investigation limits (server_simple.py backstop + agent.py receive_me
 - name: AGENT_TURN_TIMEOUT_GRACE_SECONDS
   value: {{ $t.turnTimeoutGraceSeconds | quote }}
 {{- end -}}
+
+{{/* Always set, so a key of the same name in an env Secret cannot switch preview on. */}}
+{{- define "opensre.mcpPreviewEnv" -}}
+{{- $preview := .Values.services.configService.mcpPreview | default dict }}{{/* pragma: allowlist secret */ -}}
+- name: MCP_PREVIEW_ENABLED
+  value: {{ eq (toString $preview.enabled) "true" | quote }}  # pragma: allowlist secret
+- name: MCP_PREVIEW_ALLOWED_COMMANDS
+  value: {{ $preview.allowedCommands | default "" | quote }}  # pragma: allowlist secret
+{{- end }}

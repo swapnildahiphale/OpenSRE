@@ -170,6 +170,41 @@ def test_signed_credential_reads_can_be_required(chart, values):
     assert _render(chart, flag, values=values).stdout.count(name) == 1
 
 
+@pytest.mark.parametrize("external_secrets", ["true", "false"])  # pragma: allowlist secret
+@pytest.mark.parametrize("values", [None, SIMPLE])
+def test_mcp_preview_is_off_unless_switched_on(chart, values, external_secrets):
+    def preview_env(*overrides):
+        docs = _docs(
+            _render(
+                chart,
+                f"externalSecrets.enabled={external_secrets}",
+                "externalSecrets.contract.jwtSecret.enabled=true",  # pragma: allowlist secret
+                *overrides,
+                values=values,
+            )
+        )
+        [service] = [
+            doc
+            for doc in docs
+            if doc["kind"] == "Deployment"
+            and doc["metadata"]["name"] == "opensre-config-service"
+        ]
+        env = service["spec"]["template"]["spec"]["containers"][0]["env"]
+        return [(e["name"], e["value"]) for e in env if "MCP_PREVIEW" in e["name"]]
+
+    setting = "services.configService.mcpPreview"
+    commands = ("MCP_PREVIEW_ALLOWED_COMMANDS", "npx,uvx")
+    off = [("MCP_PREVIEW_ENABLED", "false"), commands]
+    assert preview_env() == off
+    assert preview_env(f"{setting}.enabled=yes-please") == off
+    assert preview_env(f"{setting}.enabled=true") == [  # pragma: allowlist secret
+        ("MCP_PREVIEW_ENABLED", "true"),  # pragma: allowlist secret
+        commands,
+    ]
+    # Values kept from a release that did not have the setting.
+    assert preview_env(f"{setting}=null")[0] == off[0]
+
+
 @pytest.mark.parametrize("values", [None, SIMPLE])
 def test_agent_calls_the_configured_config_service(chart, values):
     docs = _docs(_render(chart, "externalSecrets.enabled=false", values=values))

@@ -38,6 +38,38 @@ Secrets that match a value published in this repository, or a `change-me` style 
 
 Generate `INTERNAL_SERVICE_SECRET` with `openssl rand -hex 32`. Generate `ENCRYPTION_KEY` with `python3 scripts/generate-encryption-key.py`. Docker Compose and Helm wire these — see repo root `.env.example` and `charts/opensre/README.md`.
 
+## MCP server preview
+
+`POST /api/v1/team/mcp-servers/preview` starts the MCP server in the request and lists its tools. It is off by default and for admins only.  <!-- pragma: allowlist secret -->
+
+| Variable | If unset | |
+|---|---|---|
+| `MCP_PREVIEW_ENABLED` | `false` | `true` turns it on. Until then the route answers 403 |  <!-- pragma: allowlist secret -->
+| `MCP_PREVIEW_ALLOWED_COMMANDS` | `npx,uvx` | Commands it may start, comma separated, names only. Empty allows none |
+
+| Answer | Meaning |
+|---|---|
+| 401 | No valid login |
+| 403 | A team login, or preview is disabled. `detail` says which |
+| 400 | The command or a variable name is not allowed |
+| 501 | This deployment cannot run previews safely: the kernel is older than Linux 6.12, or the service user owns a file on a writable mount. `detail` names the kernel or the file |
+| 200, `success: false` | No tools were listed. Either the server was not started (the command is not installed, or two previews are already running), or it was started and failed, timed out or wrote too much. `error` says which, and `error_details` ends with the server's error output if there is any |
+
+```bash
+AUTH="Authorization: Bearer $ADMIN_TOKEN"  # pragma: allowlist secret
+curl -X POST "$CONFIG_SERVICE_URL/api/v1/team/mcp-servers/preview" \
+  -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"name": "time", "command": "uvx", "args": ["mcp-server-time"]}'
+```
+
+`MCP_PREVIEW_ENABLED` accepts `true`, `yes`, `on` and `1`; anything else is off. Docker Compose also reads it, and accepts only `true`/`false`, `yes`/`no` and `on`/`off`. `make` and `scripts/dev-secrets.py` translate `1` and `0`, and name the variable if the value is neither on nor off.  <!-- pragma: allowlist secret -->
+
+The service user must not own any file on a writable mount, or preview is refused (501). In the image it owns nothing. Mount your own files, such as certificates in `/home/appuser/.postgresql`, read-only or owned by root. Temporary files belong in `/scratch` (`TMPDIR`).
+
+Pass API keys in `env_vars`, not in `args`: arguments show up in process lists.
+
+The process runs in `src/mcp_sandbox.py`. It needs Linux 6.12 or later with Landlock. Limits and remaining risks: [SECURITY.md](../SECURITY.md#mcp-server-preview).
+
 ## Key behaviors
 
 - **Merge semantics**: dicts merge recursively, lists replace entirely, scalars replace.

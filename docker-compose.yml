@@ -55,6 +55,8 @@ services:
       dockerfile: Dockerfile
     container_name: opensre-config-service
     restart: unless-stopped
+    # Counts threads too. Shared by the service and its MCP previews.
+    pids_limit: 512
     entrypoint: ["/bin/bash", "/app/scripts/entrypoint-local.sh"]
     env_file:
       - .env
@@ -76,14 +78,23 @@ services:
       ENV_FILE_PATH: /repo/.env  # Path to .env file for write-back
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:?run make dev to generate it}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?run make dev to generate it}
+      # Starts MCP servers inside this container. See SECURITY.md before enabling.
+      MCP_PREVIEW_ENABLED: ${MCP_PREVIEW_ENABLED:-false}
+      MCP_PREVIEW_ALLOWED_COMMANDS: ${MCP_PREVIEW_ALLOWED_COMMANDS-npx,uvx}
     ports:
       - "127.0.0.1:8081:8080"
     volumes:
-      # Mount config directory for YAML config in local mode
-      - ./config_service/config:/app/config:rw
-      # Mount repo root for .env write-back in local mode
-      # (Mounting entire repo allows atomic file operations)
-      - .:/repo:rw
+      # Console edits are written back to these files when CONFIG_MODE is set. Read-only
+      # while MCP preview is on: an MCP server could chmod files on the host otherwise.
+      - type: bind
+        source: ./config_service/config
+        target: /app/config
+        read_only: ${MCP_PREVIEW_ENABLED:-false}
+      # The whole repo, because .env is replaced atomically.
+      - type: bind
+        source: .
+        target: /repo
+        read_only: ${MCP_PREVIEW_ENABLED:-false}
     depends_on:
       postgres:
         condition: service_healthy
