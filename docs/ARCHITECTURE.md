@@ -67,7 +67,9 @@ The investigation engine is `InteractiveAgentSession` in `sre-agent/agent.py`. I
 
 Background work is switched off in the CLI: the report of a background subagent would reach the model without the label for untrusted content. Subagents run in the foreground, and several in one answer still run in parallel. A queued message waits until they finish.
 
-The CLI must not attach files by itself either, for the same reason. Attachments are off, so the agent puts the list of skills into the system prompt. After a compaction the CLI attaches files regardless, so `compaction_guard.py` denies reading while one runs and holds back tool calls for that time.
+The CLI must not attach files by itself either, for the same reason. Attachments are off, so the agent puts the list of skills into the system prompt. After a compaction the CLI attaches files regardless, so `compaction_guard.py` denies reading while one runs, checks that the CLI applied the rule, and holds back tool calls for that time. Settings in `tool_policy.py` keep plan files out and switch remote feature flags off.
+
+If an output can be neither labelled nor withheld, the agent kills the CLI, deletes the session history and ends the turn with an error. The next message starts a new session.
 
 The session still handles `TaskStartedMessage` / `TaskNotificationMessage` on the SDK stream. While tasks are outstanding:
 
@@ -106,7 +108,7 @@ Wall-clock cap: `AGENT_TIMEOUT_SECONDS` (default 600s), independent of SDK `max_
 | **Server** | `server_simple.py` | `server.py` |
 | **Agent process** | One CLI process per thread, same container and OS user as the API | Per-thread K8s sandbox pods |
 | **Isolation** | One team per deployment (see `SECURITY.md`) | Filesystem and network isolation |
-| **Skills** | Copied from the image at every session start to the workspace, `/tmp/sessions/{team hash}/{thread_id}` | Loaded from the image, `/opt/opensre/.claude` |
+| **Skills** | Loaded from the image, `/opt/opensre/.claude`. A copy for the scripts goes to the workspace, `/tmp/sessions/{team hash}/{thread_id}`, at every session start | Loaded from the image, `/opt/opensre/.claude` |
 
 Default mode is the supported path for local development and typical self-hosting. Sandbox mode is a separate production-oriented stack and is not required to run OpenSRE.
 

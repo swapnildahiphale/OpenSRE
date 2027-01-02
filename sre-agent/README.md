@@ -136,7 +136,7 @@ Tool output, files and recalled memory reach the model labelled as untrusted dat
 
 A new skill script needs no extra work: everything it prints is labelled. Code that puts stored or fetched text into a prompt itself must use `wrap_untrusted()`.
 
-The CLI's own file attachments are off, including `@path` in prompts (`compaction_guard.py`, `escape_mentions()`). Run `tests/test_attachments_cli.py` after every upgrade of `claude-agent-sdk`: it checks this with the real CLI.
+The CLI's own file attachments are off, including `@path` in prompts (`compaction_guard.py`, `escape_mentions()`) and plan files (`CLI_SETTINGS_FILE`). Slash commands in prompts are plain text if `Skill` is off (`escape_command()`). Run `tests/test_attachments_cli.py` after every upgrade of `claude-agent-sdk`: it checks this with the real CLI.
 
 ### Simple Investigation
 
