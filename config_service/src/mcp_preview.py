@@ -9,8 +9,10 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import sys
 import tempfile
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import IO, Any, AsyncIterator, Dict, List, Optional
@@ -106,6 +108,49 @@ def _failure(error: str, details: str) -> Dict[str, Any]:
     return {"success": False, "error": error, "error_details": details}
 
 
+def _descendants(ancestor: int) -> Dict[int, bool]:
+    """Processes below ``ancestor``, which adopts those whose parent is gone.
+
+    The value says whether the process still runs; the others only wait to be reaped.
+    """
+    children: Dict[int, List[int]] = {}
+    running = {}
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, parent = path.read_text().rpartition(")")[2].split()[:2]
+        except OSError:
+            continue
+        pid = int(path.parent.name)
+        children.setdefault(int(parent), []).append(pid)  # pragma: allowlist secret
+        running[pid] = state not in "ZX"
+    found = [ancestor]
+    for pid in found:
+        found += children.get(pid, [])
+    return {pid: running[pid] for pid in found[1:]}
+
+
+def _kill_tree(supervisor: int) -> Dict[int, bool]:
+    """Do the supervisor's work, then end it. Returns its descendants, see above.
+
+    The supervisor goes last: without it, its descendants could no longer be told apart.
+    A process group is not enough, because a server can leave it.
+    """
+    end = time.monotonic() + _STOP_SECONDS
+    seen: Dict[int, bool] = {}
+    while True:  # pragma: allowlist secret
+        seen = {**dict.fromkeys(seen, False), **_descendants(supervisor)}
+        if not any(seen.values()) or time.monotonic() > end:
+            os.killpg(supervisor, signal.SIGKILL)
+            return seen
+        for pid, running in seen.items():
+            if running:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.01)
+
+
 @asynccontextmanager
 async def _sandboxed_process(
     argv: List[str], env: Dict[str, str], workdir: str, stderr: IO[bytes]
@@ -128,8 +173,16 @@ async def _sandboxed_process(
             with anyio.move_on_after(_STOP_SECONDS) as stopping:
                 await process.wait()
             if stopping.cancelled_caught:
-                process.kill()
-                logger.error("mcp_preview_supervisor_killed", pid=process.pid)
+                descendants = await anyio.to_thread.run_sync(_kill_tree, process.pid)
+                await process.wait()
+                for pid in descendants:
+                    try:
+                        # In a container this is process 1, which inherits them.
+                        os.waitpid(pid, os.WNOHANG)
+                    except ChildProcessError:
+                        pass
+                left = sum(descendants.values())
+                logger.error("mcp_preview_supervisor_killed", pid=process.pid, left=left)
             await process.aclose()
 
 

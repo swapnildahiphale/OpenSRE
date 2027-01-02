@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -386,6 +387,32 @@ def test_a_signal_during_the_cleanup_does_not_stop_it(tmp_path, step):
     for pid in left:
         os.kill(int(pid), 9)
     assert left == []
+
+
+@needs_landlock
+def test_a_stuck_supervisor_does_not_leave_processes(enabled, monkeypatch):
+    monkeypatch.setattr(mcp_preview, "TIMEOUT_SECONDS", 2)
+    monkeypatch.setattr(mcp_preview, "_STOP_SECONDS", 1)
+    marker = f"4747.{os.getpid()}"
+    started = mcp_preview.anyio.open_process
+
+    async def then_stuck(*args, **kwargs):
+        process = await started(*args, **kwargs)
+        while len(alive(f"sleep\0{marker}")) < 2:
+            await asyncio.sleep(0.05)
+        os.kill(process.pid, signal.SIGSTOP)
+        return process
+
+    monkeypatch.setattr(mcp_preview.anyio, "open_process", then_stuck)
+    script = f"(setsid setsid sleep {marker} &) ; setsid sleep {marker} & wait"
+    adopt_orphans = 36  # Like process 1 in a container.
+    mcp_sandbox._libc.prctl(adopt_orphans, 1, 0, 0, 0)
+    try:
+        assert run("-c", script, command="sh")["error"] == "Connection timeout"
+    finally:
+        mcp_sandbox._libc.prctl(adopt_orphans, 0, 0, 0, 0)
+    assert alive(marker) == []
+    assert mcp_preview._descendants(os.getpid()) == {}, "not even zombies"
 
 
 # Two trees of 1200 levels, the second moved to the bottom of the first: deeper than Python
