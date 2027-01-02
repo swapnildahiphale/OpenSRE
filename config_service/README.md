@@ -62,6 +62,8 @@ curl -X POST "$CONFIG_SERVICE_URL/api/v1/team/mcp-servers/preview" \
   -d '{"name": "time", "command": "uvx", "args": ["mcp-server-time"]}'
 ```
 
+Pass API keys in `env_vars`, not in `args`: arguments show up in process lists.
+
 The process runs in `src/mcp_sandbox.py`. It needs Linux 6.12 or later with Landlock. Limits and remaining risks: [SECURITY.md](../SECURITY.md#mcp-server-preview).
 
 ## Key behaviors

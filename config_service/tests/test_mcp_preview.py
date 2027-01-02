@@ -221,6 +221,14 @@ def test_error_output_cannot_be_redirected_to_a_secret_file(enabled, tmp_path):
     assert "TOP-SECRET" not in json.dumps(run("-c", code, str(secret)))
 
 
+@needs_landlock
+def test_arguments_of_other_processes_are_out_of_reach(enabled):
+    path = f"/proc/{os.getpid()}/cmdline"
+    assert open(path).read(), "control: this user can read it"
+    seen = run("-c", SERVER, path, "/proc/stat")["tools"][0].description
+    assert json.loads(seen)["read"] == {path: False, "/proc/stat": True}  # pragma: allowlist secret
+
+
 # What a server could do to outlive its limits or to slow config-service down.
 TAMPER = """
 import os, resource, signal, sys

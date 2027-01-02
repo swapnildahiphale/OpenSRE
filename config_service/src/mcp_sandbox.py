@@ -35,7 +35,9 @@ MAX_SECONDS = 60
 # Before ABI 6 the server could signal its supervisor and outlive every limit.
 MIN_LANDLOCK_ABI = 6
 
-_READABLE = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc")
+_READABLE = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc/sys")
+# Not /proc itself: /proc/<pid>/cmdline shows the arguments of other previews.
+_READABLE_FILES = ("/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/version")  # pragma: allowlist secret
 _DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom")
 
 _CREATE_RULESET, _ADD_RULE, _RESTRICT_SELF = 444, 445, 446
@@ -133,6 +135,7 @@ def _protect_other_processes() -> None:
 def confine(workdir: str) -> None:
     """Allow reading system files and full use of ``workdir``, nothing else."""
     rules = [(path, _READ_FILE | _READ_DIR | _EXECUTE) for path in _READABLE]
+    rules += [(path, _READ_FILE) for path in _READABLE_FILES]
     rules += [(path, _READ_FILE | _WRITE_FILE) for path in _DEVICES]
     rules.append((workdir, _EVERY_RIGHT))
     _landlock(rules, _EVERY_RIGHT, _SCOPE_ABSTRACT_SOCKETS | _SCOPE_SIGNALS)

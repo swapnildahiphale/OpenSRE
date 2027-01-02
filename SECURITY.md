@@ -229,9 +229,9 @@ OpenSRE agents execute commands against your infrastructure (kubectl, AWS CLI, e
 | Who | `ADMIN_TOKEN`, an org admin token, or an OIDC admin. A team login gets 403, and the console says so |  <!-- pragma: allowlist secret -->
 | Command | A bare name from `MCP_PREVIEW_ALLOWED_COMMANDS` (default `npx,uvx`), looked up in the system directories. No shell |  <!-- pragma: allowlist secret -->
 | Environment | `PATH`, `HOME`, `TMPDIR`, `LANG` and the variables in the request. Nothing from config-service |
-| Reading and writing files | Landlock: read system directories (`/usr`, `/etc`, `/lib`, ...) and `/proc`, write one temporary directory that is deleted afterwards. The contents of `/repo/.env`, `/app` and Kubernetes service account tokens cannot be read or changed |
+| Reading and writing files | Landlock: read system directories (`/usr`, `/etc`, `/lib`, ...) and a few machine-wide `/proc` files, write one temporary directory that is deleted afterwards. The contents of `/repo/.env`, `/app` and Kubernetes service account tokens cannot be read or changed |
 | Permissions and times of files | Landlock does not cover `chmod` and `utime`, so file ownership does. In the image, root owns `/app`. Docker Compose mounts the repo and `config_service/config` read-only while preview is on. If a config file, the env file or the sandbox script could still be changed this way, preview answers 501 and names the file |
-| Other processes | Landlock signal scope and a seccomp filter: no signals to config-service, to other previews or to the process that enforces the limits, and no change to their limits or priority. Their environment cannot be read |
+| Other processes | Landlock signal scope and a seccomp filter: no signals to config-service, to other previews or to the process that enforces the limits, and no change to their limits or priority. Their environment and arguments cannot be read |
 | Limits | 30 seconds to list the tools, 1 MB of output, 60 seconds of CPU per process, 256 MB per file, 2 previews at a time. Then every process the server started is killed, also one that detached itself |
 
 It needs **Linux 6.12 or later with Landlock enabled** (Landlock ABI 6), on x86-64 or arm64. On older kernels a server could stop the process that enforces the limits and keep running. There, nothing is started: preview answers 501 and names the kernel it needs and the one it found.
@@ -239,6 +239,8 @@ It needs **Linux 6.12 or later with Landlock enabled** (Landlock ABI 6), on x86-
 **The command allowlist is not a sandbox.** `npx` and `uvx` download and run any package, and `npx -c` runs shell code. The list keeps out tools you did not intend; Landlock and the clean environment are what protect the secrets. Adding `python3`, `node` or `sh` saves the download step for someone with an admin login, and allows servers that are already installed.  <!-- pragma: allowlist secret -->
 
 **What it does not stop:** the process has config-service's network access, so it can reach the internet, other services in the cluster and, where nothing blocks it, the cloud metadata address. Memory and total disk use are limited only by the container. Deleting a very large number of files can keep the request open beyond the 30 seconds. Restrict egress with a NetworkPolicy, or keep preview off and add servers without it: the console saves them without a tool list.
+
+**Pass API keys as environment variables, not as arguments.** Previews cannot see each other's arguments, but anyone who can list processes on the host or in the container can.
 
 **Docker Compose with `CONFIG_MODE` set:** console edits to integrations, prompts, skills and the model are normally written back to `.env` and `config_service/config/`. While preview is on, those mounts are read-only. The edits work until config-service restarts and are then lost; the log says `Config is read-only`.
 
