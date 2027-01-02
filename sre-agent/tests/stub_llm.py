@@ -2,13 +2,15 @@
 
 It answers each request with the next scripted tool call and records what the CLI sends,
 which is exactly what a model would see. A list of calls is sent as one answer, a string
-is sent as text, and a function gets this object and returns what to send.
+is sent as text, a ValueError as a refused request, and a function gets this object and
+returns what to send.
 
 Each sub-agent has a script of its own, found by the prompt it was started with.
 """
 
 import json
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -18,10 +20,14 @@ class StubLLM:
         self._scripts[""] = list(tool_calls)
         self._requests: list[tuple[str, dict]] = []
         self._count = 0
+        # A high number makes the CLI compact the conversation.
+        self.input_tokens = 1
         self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
         self._server.daemon_threads = True  # pragma: allowlist secret
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()  # pragma: allowlist secret
+        threading.Thread(
+            target=self._server.serve_forever, daemon=True  # pragma: allowlist secret
+        ).start()  # pragma: allowlist secret
         self.url = f"http://127.0.0.1:{self._server.server_port}"
 
     def close(self):
@@ -30,9 +36,7 @@ class StubLLM:
 
     def tool_results(self, agent: str = "") -> list[str]:
         """The tool results of one agent's conversation, as the model gets them."""
-        return [
-            _text(b["content"]) for b in self._blocks(agent) if b["type"] == "tool_result"
-        ]
+        return [_text(b["content"]) for b in self._blocks(agent) if b["type"] == "tool_result"]
 
     def notes(self) -> str:
         return "\n".join(b["text"] for b in self._blocks("") if b["type"] == "text")
@@ -68,6 +72,8 @@ class StubLLM:
                     calls = calls(self)
             if calls is None:
                 return [{"type": "text", "text": "done"}]
+            if isinstance(calls, ValueError):
+                raise calls
             if isinstance(calls, str):
                 return [{"type": "text", "text": calls}]
             blocks = []
@@ -128,17 +134,22 @@ def _handler(stub: StubLLM):
             if "count_tokens" in self.path:
                 self._send("application/json", json.dumps({"input_tokens": 1}))
                 return
-            blocks = stub.answer(body)
+            try:
+                blocks = stub.answer(body)
+            except ValueError as refusal:
+                error = {"type": "invalid_request_error", "message": str(refusal)}
+                self._send("application/json", json.dumps({"type": "error", "error": error}), 400)
+                return
             stop = "tool_use" if blocks[0]["type"] == "tool_use" else "end_turn"
             message = {
-                "id": "msg_stub",
+                "id": f"msg_{uuid.uuid4().hex}",
                 "type": "message",
                 "role": "assistant",
                 "model": body["model"],
                 "content": [],
                 "stop_reason": None,
                 "stop_sequence": None,
-                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "usage": {"input_tokens": stub.input_tokens, "output_tokens": 1},
             }
             if not body.get("stream"):
                 message.update(content=blocks, stop_reason=stop)
@@ -152,9 +163,9 @@ def _handler(stub: StubLLM):
                 ),
             )
 
-        def _send(self, content_type: str, text: str):
+        def _send(self, content_type: str, text: str, status: int = 200):
             data = text.encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()

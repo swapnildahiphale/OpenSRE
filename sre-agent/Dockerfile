@@ -72,7 +72,7 @@ COPY --chmod=0755 agent_cli.py /opt/opensre/agent_cli.py
 # (the server's secrets) from other processes of the agent user.
 RUN install -o root -g root -m 0711 /usr/bin/curl /opt/opensre/healthcheck
 COPY memory/ memory/
-COPY skill_files.py tool_policy.py untrusted_content.py ./
+COPY compaction_guard.py skill_files.py tool_policy.py untrusted_content.py ./
 COPY tools/ tools/
 COPY .claude/ .claude/
 # The trusted copy of the skills: sessions start from it, and the agent user must not own it.

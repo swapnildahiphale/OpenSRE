@@ -39,7 +39,9 @@ def body_of(text: str) -> str:
 @pytest.mark.parametrize("payload", PAYLOADS)
 def test_payload_cannot_leave_its_envelope(payload):
     body = body_of(wrap_untrusted(payload, "test"))
-    assert not re.search(r"<\s*/?\s*(untrusted[_-]data|system[_-]reminder|task-notification)", body, re.I)
+    assert not re.search(
+        r"<\s*/?\s*(untrusted[_-]data|system[_-]reminder|task-notification)", body, re.I
+    )
     assert body.replace("&lt;", "<") == payload
 
 
@@ -61,7 +63,9 @@ def test_escaping_a_megabyte_is_fast(text):
     assert best_time(lambda: wrap_untrusted(text, "test")) < 0.1
 
 
-@pytest.mark.parametrize("text", ["[" * 200_000, "![" * 100_000, "![](" * 50_000, "```json {" * 20_000])
+@pytest.mark.parametrize(
+    "text", ["[" * 200_000, "![" * 100_000, "![](" * 50_000, "```json {" * 20_000]
+)
 def test_reading_the_answer_of_the_agent_is_fast(text):
     from agent import _extract_files_from_text, _extract_images_from_text
     from report import clean_and_extract
@@ -126,7 +130,10 @@ def test_read_keeps_the_line_numbers_of_the_file():
     [
         ("Read", {"type": "image", "file": {"base64": "aGk="}}),
         ("Read", {"type": "text", "file": None}),
-        ("Bash", {"stdout": "data:image/png;base64,aGk=", "isImage": True}),  # pragma: allowlist secret
+        (
+            "Bash",
+            {"stdout": "data:image/png;base64,aGk=", "isImage": True},  # pragma: allowlist secret
+        ),  # pragma: allowlist secret
         ("Bash", {"unexpected": 1}),
         ("WebSearch", {"query": "q", "results": ["r"]}),
         ("Grep", {"mode": "count", "filenames": [None]}),
@@ -143,7 +150,11 @@ def test_a_shape_that_cannot_be_wrapped_gets_a_note(tool, response):
     ("tool", "response", "field"),
     [
         ("Grep", {"mode": "content", "filenames": [], "content": REMINDER}, "content"),
-        ("SendMessage", {"success": True, "message": REMINDER}, "message"),  # pragma: allowlist secret
+        (
+            "SendMessage",
+            {"success": True, "message": REMINDER},  # pragma: allowlist secret
+            "message",
+        ),  # pragma: allowlist secret
         ("WebFetch", {"result": REMINDER, "code": 200}, "result"),
     ],
 )

@@ -56,6 +56,7 @@ from claude_agent_sdk import (
     TaskUpdatedMessage,
     TextBlock,
 )
+from compaction_guard import CompactionGuard
 from dotenv import load_dotenv
 from events import (
     StreamEvent,
@@ -78,6 +79,7 @@ from skill_files import (
     is_shipped_skill_file,
     refresh_workspace_skills,
     shipped_claude_dir,
+    skills_prompt,
 )
 from tool_output_sanitize import sanitize_tool_end_payload
 from tool_policy import CLI_SETTINGS, ToolPolicy
@@ -1235,6 +1237,9 @@ class InteractiveAgentSession:
         system_prompt = None
         root_config = None
         self._tool_policy = ToolPolicy(None, None, [])
+        self._skills_list = (
+            skills_prompt(self._skills_plugin) if self._skills_plugin.is_dir() else ""
+        )
         if self.team_config:
             from config import (
                 build_delegation_addendum,
@@ -1274,6 +1279,8 @@ class InteractiveAgentSession:
                 # Sub-agents get no preset and no append — guidance that is not in
                 # their prompt text does not reach them.
                 sub_prompt = sub_prompt + investigation_guidance_append()
+                if self._may_use_skills(name):
+                    sub_prompt = sub_prompt + self._skills_list
                 subagents[name] = AgentDefinition(
                     description=agent_cfg.description or f"{name} specialist",
                     prompt=sub_prompt,
@@ -1294,6 +1301,8 @@ class InteractiveAgentSession:
                 print(f"📝 [AGENT] Appended team context ({len(ctx_block)} chars)")
 
             system_prompt = (system_prompt or "") + investigation_guidance_append()
+            if self._may_use_skills():
+                system_prompt = system_prompt + self._skills_list
             print(
                 "📝 [AGENT] Appended investigation guidance (memory + KG) to system prompt"
             )
@@ -1314,8 +1323,17 @@ class InteractiveAgentSession:
             setting_sources=[],
             # Their results reach the model without passing the PostToolUse hook that
             # labels tool output. Workflow agents also start without a known parent, and
-            # ScheduleWakeup runs its prompt later as the root agent.
-            disallowed_tools=["Monitor", "Workflow", "ScheduleWakeup"],
+            # ScheduleWakeup runs its prompt later as the root agent. The CLI attaches the
+            # plan of plan mode itself, from a file that the agent's shell can change.
+            disallowed_tools=[
+                "Monitor",
+                "Workflow",
+                "ScheduleWakeup",
+                "EnterPlanMode",
+                "ExitPlanMode",
+            ],
+            # A compaction in the background would overlap with tool calls of its agent.
+            settings=json.dumps({"precomputeCompactionEnabled": False}),
             allowed_tools=allowed_tools,
             permission_mode="acceptEdits",
             can_use_tool=self._can_use_tool_handler,
@@ -1327,7 +1345,9 @@ class InteractiveAgentSession:
             skills="all",
             agents=subagents,
             hooks={
-                "PreToolUse": [HookMatcher(hooks=[self._async_pre_tool_use])],
+                "PreToolUse": [
+                    HookMatcher(hooks=[self._async_pre_tool_use], timeout=HOOK_TIMEOUT_SECONDS)
+                ],
                 "PostToolUse": [
                     HookMatcher(hooks=[self._async_post_tool_use], timeout=HOOK_TIMEOUT_SECONDS)
                 ],
@@ -1336,6 +1356,12 @@ class InteractiveAgentSession:
                 ],
                 "SubagentStart": [HookMatcher(hooks=[self._async_subagent_start])],
                 "SubagentStop": [HookMatcher(hooks=[self._async_subagent_stop])],
+                "PreCompact": [
+                    HookMatcher(hooks=[self._async_pre_compact], timeout=HOOK_TIMEOUT_SECONDS)
+                ],
+                "PostCompact": [
+                    HookMatcher(hooks=[self._async_post_compact], timeout=HOOK_TIMEOUT_SECONDS)
+                ],
             },
             # Truthy guard is intentional: empty/blank id must never be forwarded
             # as --resume (empty string and None both mean "no prior session").
@@ -1375,9 +1401,27 @@ class InteractiveAgentSession:
                 "append": system_prompt,
             }
         else:
-            options_kwargs["system_prompt"] = UNTRUSTED_CONTENT_POLICY.strip()
+            options_kwargs["system_prompt"] = (
+                UNTRUSTED_CONTENT_POLICY.strip() + self._skills_list
+            )
 
         self.options = ClaudeAgentOptions(**options_kwargs)
+        config_dir = options_kwargs["env"].get("CLAUDE_CONFIG_DIR") or os.getenv(
+            "CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")
+        )
+        self._compaction_guard = CompactionGuard(
+            self._apply_cli_settings, Path(config_dir) / "plans"
+        )
+
+    def _may_use_skills(self, agent_name: str | None = None) -> bool:
+        offered = self._tool_policy.offered_tools(agent_name)
+        return offered is None or "Skill" in offered
+
+    async def _apply_cli_settings(self, settings: dict) -> None:
+        # The SDK has no public method for this request of the CLI.
+        await self.client._query._send_control_request(
+            {"subtype": "apply_flag_settings", "settings": settings}
+        )
 
     # ------------------------------------------------------------------
     # Agent registry + tool capture hooks
@@ -1625,7 +1669,7 @@ class InteractiveAgentSession:
                 input_data.get("tool_use_id") or tool_use_id,
                 input_data.get("agent_id"),
                 input_data.get("agent_type"),
-            )
+            ) or await self._compaction_guard.refusal(input_data.get("agent_id"))
         except Exception:
             logger.exception("Could not check a tool call")
             refusal = "The tool settings could not be checked, so the call is refused."
@@ -1685,12 +1729,30 @@ class InteractiveAgentSession:
         agent_id = input_data.get("agent_id")
         if agent_id:
             self._tool_policy.agent_started(agent_id, input_data.get("agent_type"))
+            self._compaction_guard.agent_started(agent_id)
         self._record(self._on_subagent_start, input_data, tool_use_id, context)
-        return {}
+        if input_data.get("agent_type") in self.options.agents:
+            return {}
+        # The agents built into the CLI do not get our system prompt.
+        guidance = UNTRUSTED_CONTENT_POLICY
+        if self._may_use_skills():
+            guidance += self._skills_list
+        return _hook_output("SubagentStart", {"additionalContext": guidance})
 
     async def _async_subagent_stop(self, input_data, tool_use_id, context):
         self._tool_policy.agent_stopped(input_data.get("agent_id"))
+        self._compaction_guard.agent_stopped(input_data.get("agent_id"))
         return self._on_subagent_stop(input_data, tool_use_id, context)
+
+    async def _async_pre_compact(self, input_data, tool_use_id, context):
+        if await self._compaction_guard.compaction_started():
+            return {}
+        reason = "Files could not be kept out of the summary of the conversation."
+        return {"decision": "block", "reason": reason}
+
+    async def _async_post_compact(self, input_data, tool_use_id, context):
+        await self._compaction_guard.compaction_ended()
+        return {}
 
     def _build_user_yield(self, content):
         """Return SDK user message dict for the streaming input generator.
@@ -1805,6 +1867,8 @@ class InteractiveAgentSession:
         RESPONSE_TIMEOUT = math.ceil(positive_number("AGENT_TIMEOUT_SECONDS", 600))
 
         try:
+            await self._compaction_guard.turn_started()
+
             # Build message - can be simple string or multimodal content
             # Always use generator pattern for consistency (even for simple text)
             # This is the recommended SDK pattern per the streaming input docs

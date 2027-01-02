@@ -50,8 +50,12 @@ KNOWN_TOOLS = (
     "Write",
 )
 
-# Features of the CLI that would get around the hooks.
+# Features of the CLI that would get around the hooks. ``compaction_guard`` covers the files
+# that it attaches after a compaction, which no setting turns off.
 CLI_SETTINGS = {
+    # It attaches files that changed since the agent used them and files that a prompt
+    # mentions. This also hides its list of skills, so ``skill_files`` provides one.
+    "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
     # Its memory files would enter the system prompt of later turns.
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     # A background sub-agent's report skips the PostToolUse hook.
