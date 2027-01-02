@@ -67,6 +67,8 @@ The investigation engine is `InteractiveAgentSession` in `sre-agent/agent.py`. I
 
 Background work is switched off in the CLI: the report of a background subagent would reach the model without the label for untrusted content. Subagents run in the foreground, and several in one answer still run in parallel. A queued message waits until they finish.
 
+The CLI must not attach files by itself either, for the same reason. Attachments are off, so the agent puts the list of skills into the system prompt. After a compaction the CLI attaches files regardless, so `compaction_guard.py` denies reading while one runs and holds back tool calls for that time.
+
 The session still handles `TaskStartedMessage` / `TaskNotificationMessage` on the SDK stream. While tasks are outstanding:
 
 - Interim root text is emitted as `thought` events.

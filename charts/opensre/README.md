@@ -72,7 +72,7 @@ Required for the self-hosted-simple profile and any deploy whose agent command i
 
 Simple mode supports **one team per deployment**: see [SECURITY.md](../../SECURITY.md#one-team-per-deployment).
 
-The agent labels tool output and recalled memory as untrusted data and enforces the tools of the team configuration. That needs no value or secret: see [SECURITY.md](../../SECURITY.md#untrusted-content). Check the tool settings of your teams before you upgrade: see [the upgrade notes](../../docs/SELF_HOSTED_SIMPLE_INSTALL.md#upgrading-to-labelled-untrusted-content).
+The agent labels tool output and recalled memory as untrusted data and enforces the tools of the team configuration. That needs no value or secret: see [SECURITY.md](../../SECURITY.md#untrusted-content). Check the tool settings of your teams and load the new templates when you upgrade: see [the upgrade notes](../../docs/SELF_HOSTED_SIMPLE_INSTALL.md#upgrading-to-labelled-untrusted-content).
 
 If `INVESTIGATE_AUTH_TOKEN` is missing on the agent, startup logs an error and clients get **HTTP 503** (`INVESTIGATE_AUTH_TOKEN is not set; generate one with: openssl rand -hex 32`).
 
