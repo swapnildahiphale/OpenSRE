@@ -495,27 +495,12 @@ def compute_enabled_skills_from_agents(
     return _normalize_skill_names(enabled_ids, name_map)
 
 
-def remove_disabled_skill_dirs(
-    skills_dir: str,
-    enabled_skills: "set[str] | None",
-    name_map: dict[str, str],
-) -> list[str]:
-    """Delete skill dirs not in the enabled set (primary enforcement). Returns removed dir names."""
-    import shutil
-    from pathlib import Path
-
-    if enabled_skills is None:
+def disabled_skill_dirs(skills_dir: str, config_skills: SkillsConfig) -> list[str]:
+    """Folders of the skills that ENABLED_SKILLS or, without it, the team switched off."""
+    name_map = build_skill_name_map(skills_dir)
+    enabled = resolve_enabled_skills(
+        parse_enabled_skills_env(), config_skills, name_map
+    )
+    if enabled is None:
         return []
-    skills_path = Path(skills_dir)
-    if not skills_path.is_dir():
-        return []
-    removed = []
-    for skill_dir in sorted(skills_path.iterdir()):
-        if not skill_dir.is_dir():
-            continue
-        dir_name = skill_dir.name
-        frontmatter_name = name_map.get(dir_name, dir_name)
-        if frontmatter_name not in enabled_skills:
-            shutil.rmtree(skill_dir)
-            removed.append(dir_name)
-    return removed
+    return [folder for folder, name in name_map.items() if name not in enabled]

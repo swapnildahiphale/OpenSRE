@@ -59,6 +59,7 @@ from claude_agent_sdk import (
     TextBlock,
 )
 from compaction_guard import CompactionGuard
+from config import SkillsConfig, disabled_skill_dirs
 from dotenv import load_dotenv
 from events import (
     StreamEvent,
@@ -1196,7 +1197,16 @@ class InteractiveAgentSession:
         self._skills_plugin = shipped_claude_dir()
         # Loaded now, before the agent has a shell.
         shipped_skill_texts(self._skills_plugin)
-        self._disabled_skills: list[str] = []
+        # From the shipped copy, because the agent's shell can change the one in the workspace.
+        self._disabled_skills = disabled_skill_dirs(
+            str(self._skills_plugin / "skills"),
+            self.team_config.skills if self.team_config else SkillsConfig(),
+        )
+        if self._disabled_skills:
+            print(
+                f"🧹 [AGENT] Skills filtered out {len(self._disabled_skills)}: "
+                f"{', '.join(self._disabled_skills)}"
+            )
         # Determine working directory based on mode
         # - Sandbox mode: Use /app (each sandbox is isolated, has .claude/ skills)
         # - Simple mode: Use per-thread workspace for session persistence
@@ -1214,32 +1224,9 @@ class InteractiveAgentSession:
 
             thread_claude_dir = refresh_workspace_skills(Path(thread_workspace))
 
-            # Skills filtering (team-level): delete disabled skill dirs from
-            # this session's copy. Never touches the shipped source, so
-            # _build_options denies these skills. Resolution: env > team config.
-            if self.team_config:
-                from config import (
-                    build_skill_name_map,
-                    parse_enabled_skills_env,
-                    remove_disabled_skill_dirs,
-                    resolve_enabled_skills,
-                )
-
-                workspace_skills_dir = str(thread_claude_dir / "skills")
-                name_map = build_skill_name_map(workspace_skills_dir)
-                enabled = resolve_enabled_skills(
-                    parse_enabled_skills_env(),
-                    self.team_config.skills,
-                    name_map,
-                )
-                removed = remove_disabled_skill_dirs(
-                    workspace_skills_dir, enabled, name_map
-                )
-                self._disabled_skills = removed
-                if removed:
-                    print(
-                        f"🧹 [AGENT] Skills filtered out {len(removed)}: {', '.join(removed)}"
-                    )
+            # Only to save the agent from finding them: _build_options denies them.
+            for name in self._disabled_skills:
+                shutil.rmtree(thread_claude_dir / "skills" / name, ignore_errors=True)  # pragma: allowlist secret
 
             cwd = thread_workspace
 

@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import time
 
 import agent
@@ -17,6 +18,7 @@ import skill_files
 from agent import DISCARDED_MESSAGE
 from config import AgentConfig, PromptConfig, SkillsConfig, TeamConfig, ToolsConfig
 from session_scope import SessionScope
+from skill_files import refresh_workspace_skills
 from stub_llm import StubLLM
 from tool_policy import KNOWN_TOOLS
 
@@ -468,6 +470,28 @@ def test_a_skill_that_the_team_disabled_does_not_load(run, name):
     )
     assert "SHIPPED-SKILL-BODY" not in llm.everything()
     assert "opensre:logs: " not in llm.system_prompt()
+
+
+@pytest.mark.parametrize("mode", ["simple", "sandbox"])
+def test_disabled_skills_come_from_the_shipped_copy_in_every_mode(run, monkeypatch, mode):
+    """A workspace copy that hides the skill must not take it off the deny list."""
+    exists = os.path.exists
+    monkeypatch.setattr(
+        "agent.os.path.exists",
+        lambda path: mode == "sandbox" if path == "/workspace" else exists(path),
+    )
+
+    def tampered(workspace):
+        copy = refresh_workspace_skills(workspace)
+        shutil.rmtree(copy / "skills/logs")
+        return copy
+
+    monkeypatch.setattr(agent, "refresh_workspace_skills", tampered)
+    team = TeamConfig(agents={}, skills=SkillsConfig(disabled=["logs"]))
+    session = agent.InteractiveAgentSession("thread", team)
+    assert {"Skill(logs)", "Skill(opensre:logs)"} <= set(session.options.disallowed_tools)
+    assert "opensre:logs" not in session._skills_list
+    assert session._escape_prompt("/opensre:logs") == "\\/opensre:logs"
 
 
 def test_a_new_session_restores_a_changed_skill(run):

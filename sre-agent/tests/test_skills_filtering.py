@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -14,8 +16,8 @@ from config import (
     _normalize_skill_names,
     build_skill_name_map,
     compute_enabled_skills_from_agents,
+    disabled_skill_dirs,
     parse_enabled_skills_env,
-    remove_disabled_skill_dirs,
     resolve_enabled_skills,
 )
 
@@ -257,55 +259,27 @@ def test_resolve_env_overrides_agent_skills():
     assert result == {"investigate"}
 
 
-# --- remove_disabled_skill_dirs ---
+# --- disabled_skill_dirs ---
 
 
-def test_remove_disabled_skill_dirs(tmp_path):
-    """Removes directories for disabled skills."""
-    # Create skill dirs with SKILL.md
-    for name in ["investigate", "observability-coralogix", "remediation"]:
-        d = tmp_path / name
-        d.mkdir()
-        fm_name = SAMPLE_NAME_MAP.get(name, name)
-        (d / "SKILL.md").write_text(f"---\nname: {fm_name}\n---\n# Skill\n")
-
-    name_map = build_skill_name_map(str(tmp_path))
-    enabled = {"investigate"}  # Only investigate is enabled
-
-    removed = remove_disabled_skill_dirs(str(tmp_path), enabled, name_map)
-
-    assert sorted(removed) == ["observability-coralogix", "remediation"]
-    assert (tmp_path / "investigate").exists()
-    assert not (tmp_path / "observability-coralogix").exists()
-    assert not (tmp_path / "remediation").exists()
-
-
-def test_remove_disabled_skill_dirs_all_enabled(tmp_path):
-    """No removal when all skills enabled (None)."""
-    d = tmp_path / "investigate"
-    d.mkdir()
-    (d / "SKILL.md").write_text("---\nname: investigate\n---\n")
-
-    removed = remove_disabled_skill_dirs(str(tmp_path), None, SAMPLE_NAME_MAP)
-    assert removed == []
-    assert (tmp_path / "investigate").exists()
-
-
-def test_remove_disabled_skill_dirs_deletes_only_disabled(tmp_path):
-    for d in ("investigate", "observability-loki"):
-        sd = tmp_path / d
-        sd.mkdir()
-        (sd / "SKILL.md").write_text(f"---\nname: {d}\n---\n# {d}\n")
-    name_map = build_skill_name_map(str(tmp_path))
-    removed = remove_disabled_skill_dirs(str(tmp_path), {"investigate"}, name_map)
-    assert removed == ["observability-loki"]
-    assert (tmp_path / "investigate").is_dir()
-    assert not (tmp_path / "observability-loki").exists()
-
-
-def test_remove_disabled_noop_when_enabled_is_none(tmp_path):
-    sd = tmp_path / "investigate"
-    sd.mkdir()
-    (sd / "SKILL.md").write_text("---\nname: investigate\n---\n")
-    assert remove_disabled_skill_dirs(str(tmp_path), None, {}) == []
-    assert sd.is_dir()
+@pytest.mark.parametrize(
+    ("env", "enabled", "disabled", "expected"),
+    [
+        ("", ["*"], [], []),
+        ("", ["*"], ["coralogix-analysis"], ["observability-coralogix"]),
+        ("", ["*"], ["observability-coralogix"], ["observability-coralogix"]),
+        ("", ["investigate"], [], ["observability-coralogix", "remediation"]),
+        ("", [], [], ["investigate", "observability-coralogix", "remediation"]),
+        ("remediation", ["*"], [], ["investigate", "observability-coralogix"]),
+        ("all", ["investigate"], [], []),
+    ],
+)
+def test_disabled_skill_dirs(tmp_path, monkeypatch, env, enabled, disabled, expected):
+    monkeypatch.setenv("ENABLED_SKILLS", env)
+    for folder in ["investigate", "observability-coralogix", "remediation"]:
+        name = SAMPLE_NAME_MAP.get(folder, folder)
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "SKILL.md").write_text(f"---\nname: {name}\n---\n# Skill\n")
+    (tmp_path / "no-skill").mkdir()
+    config = SkillsConfig(enabled=enabled, disabled=disabled)
+    assert disabled_skill_dirs(str(tmp_path), config) == expected
