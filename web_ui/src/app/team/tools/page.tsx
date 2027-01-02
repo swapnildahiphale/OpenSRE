@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { useIdentity } from '@/lib/useIdentity';
+import { parseArgs, parseEnv, previewMcpServer, type McpPreviewTools } from '@/lib/mcpPreview';
 import { PageHeader, Button, Skeleton, TeamPageShell } from '@/components/ui-flow';
 import {
   Server,
@@ -107,18 +108,8 @@ export default function TeamToolsPage() {
     env: '',
   });
   const [previewingTools, setPreviewingTools] = useState(false);
-  const [previewedTools, setPreviewedTools] = useState<{
-    success: boolean;
-    tool_count: number;
-    tools: Array<{
-      name: string;
-      display_name: string;
-      description: string;
-      category: string;
-    }>;
-    warnings: string[];
-    error?: string;
-  } | null>(null);
+  const [previewedTools, setPreviewedTools] = useState<McpPreviewTools | null>(null);
+  const [previewUnavailable, setPreviewUnavailable] = useState<string | null>(null);
 
   // Skills catalog state
   const [skillsCatalog, setSkillsCatalog] = useState<Array<{
@@ -497,46 +488,17 @@ export default function TeamToolsPage() {
     setPreviewingTools(true);
     setMessage(null);
     setPreviewedTools(null);
+    setPreviewUnavailable(null);
 
     try {
-      // Parse args and env
-      const argsArray = newServerForm.args
-        .split('\n')
-        .map(line => line.trim())
-        .filter(line => line.length > 0);
-
-      const envObject: Record<string, string> = {};
-      if (newServerForm.env) {
-        newServerForm.env.split('\n').forEach(line => {
-          const trimmed = line.trim();
-          if (trimmed && trimmed.includes('=')) {
-            const [key, ...valueParts] = trimmed.split('=');
-            envObject[key.trim()] = valueParts.join('=').trim();
-          }
-        });
-      }
-
-      const res = await fetch('/api/team/mcp-servers/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: newServerForm.name || 'Preview',
-          description: newServerForm.description,
-          command: newServerForm.command,
-          args: argsArray,
-          env_vars: envObject,
-        }),
-      });
-
-      const data = await res.json();
-
-      if (data.success) {
-        setPreviewedTools(data);
-        setMessage({ type: 'success', text: `Discovered ${data.tool_count} tools!` });
+      const outcome = await previewMcpServer(newServerForm);
+      if (outcome.kind === 'ok') {
+        setPreviewedTools(outcome.preview);
+        setMessage({ type: 'success', text: `Discovered ${outcome.preview.tool_count} tools!` });
+      } else if (outcome.kind === 'unavailable') {
+        setPreviewUnavailable(outcome.reason);
       } else {
-        // Use error_details for better context, fallback to error
-        const errorMsg = data.error_details || data.error || 'Failed to preview MCP server';
-        setMessage({ type: 'error', text: errorMsg });
+        setMessage({ type: 'error', text: outcome.reason });
       }
     } catch (e) {
       console.error('Failed to preview MCP:', e);
@@ -562,66 +524,18 @@ export default function TeamToolsPage() {
       if (!toolsToSave) {
         setMessage({ type: 'info', text: 'Discovering tools...' });
 
-        // Parse args and env for preview
-        const argsArray = newServerForm.args
-          .split('\n')
-          .map(line => line.trim())
-          .filter(line => line.length > 0);
-
-        const envObject: Record<string, string> = {};
-        if (newServerForm.env) {
-          newServerForm.env.split('\n').forEach(line => {
-            const trimmed = line.trim();
-            if (trimmed && trimmed.includes('=')) {
-              const [key, ...valueParts] = trimmed.split('=');
-              envObject[key.trim()] = valueParts.join('=').trim();
-            }
-          });
-        }
-
-        // Run preview
-        const previewRes = await fetch('/api/team/mcp-servers/preview', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: newServerForm.name || 'Preview',
-            description: newServerForm.description,
-            command: newServerForm.command,
-            args: argsArray,
-            env_vars: envObject,
-          }),
-        });
-
-        const previewData = await previewRes.json();
-
-        if (previewData.success) {
-          toolsToSave = previewData.tools;
-          setMessage({ type: 'success', text: `Discovered ${previewData.tool_count} tools!` });
-        } else {
-          // Use error_details for better context, fallback to error
-          const errorMsg = previewData.error_details || previewData.error || 'Failed to discover tools';
-          setMessage({ type: 'error', text: errorMsg });
+        const outcome = await previewMcpServer(newServerForm);
+        if (outcome.kind === 'failed') {
+          setMessage({ type: 'error', text: outcome.reason });
           setSaving(false);
           return;
         }
+        // Without preview the server is saved all the same, without its tool list.
+        if (outcome.kind === 'ok') toolsToSave = outcome.preview.tools;
       }
 
-      // Parse args and env again for server creation
-      const argsArray = newServerForm.args
-        .split('\n')
-        .map(line => line.trim())
-        .filter(line => line.length > 0);
-
-      const envObject: Record<string, string> = {};
-      if (newServerForm.env) {
-        newServerForm.env.split('\n').forEach(line => {
-          const trimmed = line.trim();
-          if (trimmed && trimmed.includes('=')) {
-            const [key, ...valueParts] = trimmed.split('=');
-            envObject[key.trim()] = valueParts.join('=').trim();
-          }
-        });
-      }
+      const argsArray = parseArgs(newServerForm.args);
+      const envObject = parseEnv(newServerForm.env);
 
       // Create new server object
       const newServer: ToolItem = {
@@ -665,8 +579,14 @@ export default function TeamToolsPage() {
       });
 
       if (patchRes.ok) {
-        setMessage({ type: 'success', text: 'Custom server added successfully!' });
+        setMessage({
+          type: 'success',
+          text: toolsToSave
+            ? 'Custom server added successfully!'
+            : 'Custom server added. Its tools were not listed because preview is not available.',
+        });
         setShowAddCustomModal(false);
+        setPreviewUnavailable(null);
         setNewServerForm({
           name: '',
           description: '',
@@ -1614,6 +1534,7 @@ export default function TeamToolsPage() {
                     env: '',
                   });
                   setPreviewedTools(null);
+                  setPreviewUnavailable(null);
                   setMessage(null);
                 }}
                 className="p-1 text-slate-400 hover:text-slate-600"
@@ -1781,6 +1702,13 @@ export default function TeamToolsPage() {
               )}
             </div>
 
+            {previewUnavailable && (
+              <div role="status" className="mx-4 mb-4 flex items-start gap-2 rounded-lg border border-yellow-200 bg-yellow-50 dark:border-yellow-800 dark:bg-yellow-900/20 px-3 py-2 text-xs text-yellow-800 dark:text-yellow-300">
+                <AlertTriangle className="w-3 h-3 mt-0.5 flex-shrink-0" />
+                <span>{previewUnavailable} You can still add the server without a preview.</span>
+              </div>
+            )}
+
             <div className="p-4 border-t border-slate-200 dark:border-slate-700 flex justify-between gap-3">
               <button
                 onClick={previewMCPServer}
@@ -1802,6 +1730,7 @@ export default function TeamToolsPage() {
                       env: '',
                     });
                     setPreviewedTools(null);
+                    setPreviewUnavailable(null);
                     setMessage(null);
                   }}
                   className="px-4 py-2 text-sm text-slate-600 hover:text-slate-900"
