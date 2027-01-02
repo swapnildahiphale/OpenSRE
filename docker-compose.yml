@@ -55,6 +55,8 @@ services:
       dockerfile: Dockerfile
     container_name: opensre-config-service
     restart: unless-stopped
+    # Counts threads too. Shared by the service and its MCP previews.
+    pids_limit: 512
     entrypoint: ["/bin/bash", "/app/scripts/entrypoint-local.sh"]
     env_file:
       - .env

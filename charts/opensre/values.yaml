@@ -251,6 +251,7 @@ services:
     requireSignedCredentialReads: false
     # MCP server preview runs a command chosen by the caller inside the config-service pod.
     # Needs nodes with Linux 6.12+ and Landlock. See "MCP server preview" in SECURITY.md.
+    # A pod cannot set its own process limit: set podPidsLimit in the kubelet configuration.
     mcpPreview:
       enabled: false
       allowedCommands: "npx,uvx"

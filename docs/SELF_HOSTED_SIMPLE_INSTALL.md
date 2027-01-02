@@ -237,7 +237,7 @@ Callers read one org's credentials with a signed, short-lived token (see `config
 
 ## MCP server preview (optional)
 
-"Preview Tools" in the web console is off after an install or upgrade. MCP servers can still be added; they are saved without a tool list. To let admins use preview, set `services.configService.mcpPreview.enabled: true`. Nodes need Linux 6.12 or later with Landlock; on older ones preview answers 501 and starts nothing. Preview runs commands inside the config-service pod, so read [SECURITY.md](../SECURITY.md#mcp-server-preview) first.  <!-- pragma: allowlist secret -->
+"Preview Tools" in the web console is off after an install or upgrade. MCP servers can still be added; they are saved without a tool list. To let admins use preview, set `services.configService.mcpPreview.enabled: true`. Nodes need Linux 6.12 or later with Landlock; on older ones preview answers 501 and starts nothing. A pod cannot limit its own number of processes, so also set `podPidsLimit` in the kubelet configuration. Preview runs commands inside the config-service pod, so read [SECURITY.md](../SECURITY.md#mcp-server-preview) first.  <!-- pragma: allowlist secret -->
 
 ## Neo4j backups (optional)
 
