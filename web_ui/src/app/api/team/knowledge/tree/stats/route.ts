@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireSession } from '@/lib/requireSession';
 
 const RAPTOR_API_URL = process.env.RAPTOR_API_URL || 'http://localhost:8000';
 
@@ -14,11 +15,8 @@ export const maxDuration = 300; // 5 minutes
  * The extended timeout (maxDuration) accommodates large tree downloads.
  */
 export async function GET(request: NextRequest) {
-  const token = request.cookies.get('opensre_session_token')?.value;
-
-  if (!token) {
-    return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-  }
+  const refused = await requireSession(request);
+  if (refused) return refused;
 
   const { searchParams } = new URL(request.url);
   const tree = searchParams.get('tree') || 'mega_ultra_v2';
