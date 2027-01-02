@@ -82,11 +82,17 @@ services:
     ports:
       - "127.0.0.1:8081:8080"
     volumes:
-      # Mount config directory for YAML config in local mode
-      - ./config_service/config:/app/config:rw
-      # Mount repo root for .env write-back in local mode
-      # (Mounting entire repo allows atomic file operations)
-      - .:/repo:rw
+      # Console edits are written back to these files when CONFIG_MODE is set. Read-only
+      # while MCP preview is on: an MCP server could chmod files on the host otherwise.
+      - type: bind
+        source: ./config_service/config
+        target: /app/config
+        read_only: ${MCP_PREVIEW_ENABLED:-false}
+      # The whole repo, because .env is replaced atomically.
+      - type: bind
+        source: .
+        target: /repo
+        read_only: ${MCP_PREVIEW_ENABLED:-false}
     depends_on:
       postgres:
         condition: service_healthy

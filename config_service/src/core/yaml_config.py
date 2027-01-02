@@ -326,6 +326,14 @@ def write_config_to_yaml(
         # Only write back for the local org in local mode
         return False
 
+    if not os.access(Path(config_file_path).parent, os.W_OK):
+        app_logger().bind(component="yaml_writeback").warning(
+            f"{config_file_path} is read-only, so this change is only in the database. "
+            "The file replaces it when config-service restarts. MCP_PREVIEW_ENABLED "
+            "makes the file read-only in Docker Compose."
+        )
+        return False
+
     try:
         yaml_manager = get_yaml_config_manager(config_file_path)
         env_manager = get_env_manager()

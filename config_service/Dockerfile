@@ -43,7 +43,8 @@ COPY alembic.ini /app/alembic.ini
 COPY scripts /app/scripts
 COPY templates /app/templates
 
-RUN chown -R appuser:appuser /app
+# Owned by root: an MCP preview runs as appuser and could chmod what appuser owns.
+RUN chmod -R a+rX,go-w /app
 USER appuser
 
 ENV PYTHONPATH=/app

@@ -56,7 +56,22 @@ def allowed_commands() -> List[str]:
 
 def unavailable_reason() -> Optional[str]:
     """Why no MCP server may be started here, whatever the request."""
-    return mcp_sandbox.unsupported_reason()
+    if reason := mcp_sandbox.unsupported_reason():
+        return reason
+    # The sandbox cannot stop chmod on files this user owns, unless they are read-only.
+    env_file = Path(os.getenv("ENV_FILE_PATH", ".env")).resolve()
+    config = Path("config").resolve()
+    for path in (Path(mcp_sandbox.__file__), config, *config.glob("*"), env_file.parent, env_file):
+        if (
+            path.exists()
+            and path.stat().st_uid == os.geteuid()
+            and not os.statvfs(path).f_flag & os.ST_RDONLY
+        ):
+            return (
+                f"MCP preview is refused because an MCP server could change the permissions "
+                f"of {path}. Mount it read-only, or make it belong to another user."
+            )
+    return None
 
 
 def check_request(command: str, args: List[str], env_vars: Dict[str, str]) -> None:

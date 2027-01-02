@@ -10,11 +10,13 @@ from pathlib import Path
 
 import pytest
 from src import mcp_preview, mcp_sandbox
+from src.core.yaml_config import write_config_to_yaml
 from tests.test_tenant_auth import bearer, ctx  # noqa: F401
 
 URL = "/api/v1/team/mcp-servers/preview"
 ROOT = str(Path(mcp_sandbox.__file__).parents[1])
 SUPER = "unit-test-admin"  # pragma: allowlist secret
+WRITE_BACK = "local"  # pragma: allowlist secret
 SECRET_NAMES = ("ADMIN_TOKEN", "ENCRYPTION_KEY", "DATABASE_URL")  # pragma: allowlist secret
 needs_landlock = pytest.mark.skipif(
     mcp_sandbox.landlock_abi() < mcp_sandbox.MIN_LANDLOCK_ABI,
@@ -274,6 +276,25 @@ def test_old_kernels_are_refused_with_the_version_needed(ctx, monkeypatch, not_s
     assert f"Landlock ABI {abi}." in response.json()["detail"]
 
 
+def test_refused_when_a_server_could_chmod_files_that_matter(ctx, monkeypatch, not_started, tmp_path):  # noqa: F811
+    monkeypatch.setenv("MCP_PREVIEW_ENABLED", "on")
+    monkeypatch.setattr(mcp_sandbox, "unsupported_reason", lambda: None)
+    monkeypatch.setenv("ENV_FILE_PATH", str(tmp_path / ".env"))
+    monkeypatch.chdir(tmp_path)
+    # Stands in for the image, where root owns the code.
+    monkeypatch.setattr(mcp_sandbox, "__file__", "/etc/passwd")
+    if os.geteuid() == 0:
+        pytest.skip("root owns everything")
+    response = ctx.post(URL, json=body("npx"), headers=bearer(SUPER))
+    assert response.status_code == 501
+    assert str(tmp_path) in response.json()["detail"]
+    assert "read-only" in response.json()["detail"]
+
+    read_only = os.statvfs_result((0,) * 8 + (os.ST_RDONLY, 255))
+    monkeypatch.setattr(os, "statvfs", lambda path: read_only)
+    assert mcp_preview.unavailable_reason() is None
+
+
 def test_nothing_starts_without_landlock(tmp_path):
     marker = tmp_path / "ran"
     code = "from src import mcp_sandbox as s; s.landlock_abi = lambda: 5; s.main()"
@@ -355,3 +376,16 @@ def test_resource_limits_apply(enabled):
 def test_only_a_few_previews_run_at_once(enabled, not_started, monkeypatch):
     monkeypatch.setattr(mcp_preview, "_running", mcp_preview.MAX_CONCURRENT)
     assert run("-c", "pass")["error"] == "Too many previews"
+
+
+def test_read_only_config_is_left_alone_and_logged(monkeypatch, tmp_path, caplog):
+    config = tmp_path / "config.yaml"
+    config.write_text("team_id: x\n")
+    monkeypatch.setenv("CONFIG_MODE", WRITE_BACK)
+    monkeypatch.setenv("ENV_FILE_PATH", str(tmp_path / ".env"))
+    monkeypatch.setattr(os, "access", lambda path, mode: False)
+    change = {"integrations": {"coralogix": {"api_key": "k"}}}
+    with caplog.at_level("WARNING"):
+        assert not write_config_to_yaml(WRITE_BACK, WRITE_BACK, "team", change, str(config))
+    assert [path.name for path in tmp_path.iterdir()] == ["config.yaml"]
+    assert "only in the database" in caplog.text

@@ -7,6 +7,9 @@ which can read /proc/<config-service>/environ and mounted secret files, and can 
 config-service. Landlock stops that. A seccomp filter stops changes to the limits and
 priority of other processes. If either is missing the command is not started.
 
+Neither stops chmod on files this user owns, so the caller has to make sure that no such
+file matters (see mcp_preview.py).
+
 This process is the supervisor. It is out of the server's reach, and kills everything the
 server started before it exits. Standard library only: it runs as a script.
 """
