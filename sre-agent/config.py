@@ -127,6 +127,7 @@ class AgentConfig:
 @dataclass
 class TeamConfig:
     agents: dict[str, AgentConfig] = field(default_factory=dict)
+    tools: ToolsConfig = field(default_factory=ToolsConfig)  # pragma: allowlist secret
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     team_context: list[TeamContextSection] = field(default_factory=list)
@@ -153,19 +154,65 @@ def _parse_team_context(raw: dict) -> list[TeamContextSection]:
     return out
 
 
-def _coerce_tools(raw) -> "ToolsConfig":
-    """Accept either {"enabled": [...], "disabled": [...]} or a {name: bool} dict."""
-    if isinstance(raw, dict) and ("enabled" in raw or "disabled" in raw):
-        return ToolsConfig(
-            enabled=raw.get("enabled", ["*"]),
-            disabled=raw.get("disabled", []),
-        )
-    if isinstance(raw, dict):
-        return ToolsConfig(
-            enabled=[k for k, v in raw.items() if v],
-            disabled=[k for k, v in raw.items() if not v],
-        )
-    return ToolsConfig()
+def _tool_names(value, where: str) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and all(isinstance(name, str) for name in value):
+        return list(value)
+    raise ValueError(f"{where} must be a list of tool names, got {value!r}")
+
+
+def _coerce_tools(raw, where: str = "tools") -> "ToolsConfig":
+    """Accept {"enabled": [...], "disabled": [...]}, {name: bool}, {name: {"enabled":
+    bool}}, a mix, or a list.
+
+    A list, or a name that is switched on, makes an allowlist. If names are only
+    switched off, every other tool stays on. Anything else is an error: guessing could switch on a
+    tool that the team switched off.
+    """
+    if raw is None:
+        return ToolsConfig()
+    if not isinstance(raw, dict):
+        return ToolsConfig(enabled=_tool_names(raw, where))
+    flags = {
+        name: value.get("enabled") if isinstance(value, dict) else value
+        for name, value in raw.items()
+        if name not in ("enabled", "disabled")
+    }
+    for name, value in flags.items():
+        if not isinstance(value, bool):
+            raise ValueError(f"{where}.{name} must be true or false, got {value!r}")  # pragma: allowlist secret
+    on = [name for name, value in flags.items() if value]
+    if "enabled" in raw:
+        on = _tool_names(raw["enabled"], f"{where}.enabled") + on
+    elif not on:
+        on = ["*"]
+    return ToolsConfig(
+        enabled=on,
+        disabled=_tool_names(raw.get("disabled", []), f"{where}.disabled")
+        + [name for name, value in flags.items() if not value],
+    )
+
+
+def _agent_tools(name: str, cfg: dict) -> "ToolsConfig":
+    """An agent's tools, with the changes the console stores beside them."""
+    where = f"agents.{name}"
+    tools = _coerce_tools(cfg.get("tools"), f"{where}.tools")
+    for key, names in (
+        ("enable_extra_tools", tools.enabled),
+        ("disable_default_tools", tools.disabled),  # pragma: allowlist secret
+    ):
+        names += _tool_names(cfg.get(key) or [], f"{where}.{key}")
+    return tools
+
+
+def _team_tools(raw) -> "ToolsConfig":
+    """The team's tool switches. Only the ones that are off restrict anything: the
+    console also stores switches that are on, and they are not an allowlist."""
+    tools = _coerce_tools(raw)
+    if isinstance(raw, dict) and "enabled" not in raw:
+        tools.enabled = ["*"]
+    return tools
 
 
 def _parse_agents(raw_agents: dict) -> dict[str, AgentConfig]:
@@ -179,7 +226,7 @@ def _parse_agents(raw_agents: dict) -> dict[str, AgentConfig]:
             name=name,
             description=cfg.get("description", ""),
             prompt=PromptConfig(system=prompt_data.get("system", "")),
-            tools=_coerce_tools(cfg.get("tools", {})),
+            tools=_agent_tools(name, cfg),
             skills=cfg.get("skills", {}),
             model=ModelConfig(name=model_data.get("name", "claude-sonnet-4-6")),
             max_turns=cfg.get("max_turns"),
@@ -230,6 +277,7 @@ def load_team_config(team_token: Optional[str] = None) -> TeamConfig:
 
     return TeamConfig(
         agents=agents,
+        tools=_team_tools(effective.get("tools")),
         skills=skills_cfg,
         memory=memory_cfg,
         team_context=_parse_team_context(effective),
@@ -447,73 +495,12 @@ def compute_enabled_skills_from_agents(
     return _normalize_skill_names(enabled_ids, name_map)
 
 
-# Valid SDK tool names — must mirror InteractiveAgentSession.DEFAULT_TOOLS in agent.py.
-# Kept here (not imported from agent.py) to avoid a circular import.
-# "Skill" intentionally excluded: it's no longer a member of allowed_tools (see
-# agent.py's skills="all" option); a config that names it explicitly now falls
-# through to the wildcard/full-default branch in resolve_agent_tools below.
-_SDK_TOOL_NAMES: frozenset[str] = frozenset(
-    [
-        "Read",
-        "Write",
-        "Edit",
-        "Bash",
-        "Glob",
-        "Grep",
-        "WebSearch",
-        "WebFetch",
-        "AskUserQuestion",
-        "Task",
-        "TaskCreate",
-        "TaskUpdate",
-        "TaskList",
-        "TaskGet",
-    ]
-)
-
-
-def resolve_agent_tools(tools_cfg: "ToolsConfig") -> "list[str] | None":
-    """Return a real SDK tools allowlist, or None (wildcard / full tool set).
-
-    Rules:
-    - Empty enabled list  → None (no restriction).
-    - enabled == ["*"]    → None (explicit wildcard).
-    - enabled is a non-empty proper subset of _SDK_TOOL_NAMES → return as-is.
-    - Otherwise (contains any LangGraph / unknown name) → None so agents are
-      never silently crippled by stale config names.
-    """
-    enabled = tools_cfg.enabled
-    if not enabled:
-        return None
-    if enabled == ["*"] or "*" in enabled:
-        return None
-    if enabled and all(t in _SDK_TOOL_NAMES for t in enabled):
-        return enabled
-    # One or more names are not valid SDK tool names (e.g. LangGraph leftovers).
-    return None
-
-
-def remove_disabled_skill_dirs(
-    skills_dir: str,
-    enabled_skills: "set[str] | None",
-    name_map: dict[str, str],
-) -> list[str]:
-    """Delete skill dirs not in the enabled set (primary enforcement). Returns removed dir names."""
-    import shutil
-    from pathlib import Path
-
-    if enabled_skills is None:
+def disabled_skill_dirs(skills_dir: str, config_skills: SkillsConfig) -> list[str]:
+    """Folders of the skills that ENABLED_SKILLS or, without it, the team switched off."""
+    name_map = build_skill_name_map(skills_dir)
+    enabled = resolve_enabled_skills(
+        parse_enabled_skills_env(), config_skills, name_map
+    )
+    if enabled is None:
         return []
-    skills_path = Path(skills_dir)
-    if not skills_path.is_dir():
-        return []
-    removed = []
-    for skill_dir in sorted(skills_path.iterdir()):
-        if not skill_dir.is_dir():
-            continue
-        dir_name = skill_dir.name
-        frontmatter_name = name_map.get(dir_name, dir_name)
-        if frontmatter_name not in enabled_skills:
-            shutil.rmtree(skill_dir)
-            removed.append(dir_name)
-    return removed
+    return [folder for folder, name in name_map.items() if name not in enabled]

@@ -31,12 +31,14 @@ Observability:
 import asyncio
 import base64
 import functools
+import glob
 import json
 import logging
 import math
 import mimetypes
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import AsyncIterator
@@ -56,6 +58,8 @@ from claude_agent_sdk import (
     TaskUpdatedMessage,
     TextBlock,
 )
+from compaction_guard import CompactionGuard
+from config import SkillsConfig, disabled_skill_dirs
 from dotenv import load_dotenv
 from events import (
     StreamEvent,
@@ -73,7 +77,28 @@ from events import (
 )
 from message_queue import MESSAGE_QUEUE_DEBOUNCE_SECONDS, format_merged_messages
 from runtime_secrets import get_secret, positive_number
+from skill_files import (
+    SKILL_PREFIX,
+    is_shipped_skill_text,
+    refresh_workspace_skills,
+    shipped_claude_dir,
+    shipped_skill_texts,
+    skill_commands,
+    skills_prompt,
+    warn_about_unshipped_skills,
+)
 from tool_output_sanitize import sanitize_tool_end_payload
+from tool_policy import CLI_SETTINGS, CLI_SETTINGS_FILE, ToolPolicy
+from untrusted_content import (
+    SUMMARY_INSTRUCTIONS,
+    SUMMARY_NOTE,
+    UNTRUSTED_CONTENT_POLICY,
+    escape_commands,
+    escape_mentions,
+    label_tool_output,
+    untrusted_note,
+    withhold_tool_output,
+)
 
 # Max image size to embed (5MB)
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
@@ -83,6 +108,17 @@ MAX_FILE_SIZE = 1 * 1024 * 1024 * 1024  # 1 GB
 
 # Max number of files to share per message (Slack best practice)
 MAX_FILES_PER_MESSAGE = 10
+
+# The CLI ignores a hook that takes longer than its timeout, so each hook that protects
+# something has a shorter limit of its own.
+HOOK_TIMEOUT_SECONDS = 600
+LABEL_TIMEOUT_SECONDS = 30
+
+DISCARDED_MESSAGE = (
+    "The output of a tool could not be marked as untrusted, so this conversation was "
+    "stopped and reset. The assistant no longer knows the earlier messages. Send your "
+    "request again, with the details it needs."
+)
 
 
 def _serialize_tool_output(tool_response) -> str | None:
@@ -118,7 +154,8 @@ def _extract_images_from_text(text: str) -> tuple[str, list]:
     """
     # Match markdown images: ![alt text](path)
     # Path must look local (not http/https)
-    pattern = r"!\[([^\]]*)\]\(([^)]+)\)"
+    # Excluding the opening brackets keeps the time linear on text full of them.
+    pattern = r"!\[([^\[\]]*+)\]\(([^()]++)\)"
 
     images = []
 
@@ -219,7 +256,7 @@ def _extract_files_from_text(text: str) -> tuple[str, list]:
     # Match markdown links: [text](path)
     # But NOT images which start with !
     # We use negative lookbehind to exclude ![...](...)
-    pattern = r"(?<!!)\[([^\]]+)\]\(([^)]+)\)"
+    pattern = r"(?<!!)\[([^\[\]]++)\]\(([^()]++)\)"
 
     files = []
 
@@ -998,6 +1035,15 @@ class NoPendingQuestionError(RuntimeError):
     """Raised when an answer arrives without an active user question."""
 
 
+logger = logging.getLogger(__name__)
+
+
+def _hook_output(event: str, fields: dict) -> dict:
+    if not fields:
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": event, **fields}}
+
+
 class InteractiveAgentSession:
     """
     Manages a persistent ClaudeSDKClient session that supports interrupts.
@@ -1046,6 +1092,10 @@ class InteractiveAgentSession:
         self.client: ClaudeSDKClient | None = None
         self.is_running: bool = False
         self._was_interrupted: bool = False
+        # True after an output could not be labelled. The session cannot be used or  # pragma: allowlist secret
+        # resumed then: its owner closes it and starts one without a history.
+        self.discarded: bool = False
+        self._discarded_session_id: str | None = None
         self._pending_messages: list[str] = []
         self._message_event: asyncio.Event = asyncio.Event()
         self._input_closed: bool = False
@@ -1145,6 +1195,21 @@ class InteractiveAgentSession:
         self._can_use_tool_handler = can_use_tool_handler
 
         # Build options for streaming input mode
+        self._skills_plugin = shipped_claude_dir()
+        warn_about_unshipped_skills()
+        # Loaded now, before the agent has a shell.
+        shipped_skill_texts(self._skills_plugin)
+        # From the shipped copy, because the agent's shell can change the one in the workspace.
+        self._disabled_skills = disabled_skill_dirs(
+            str(self._skills_plugin / "skills"),
+            self.team_config.skills if self.team_config else SkillsConfig(),
+        )
+        if self._disabled_skills:
+            print(
+                f"🧹 [AGENT] Skills filtered out {len(self._disabled_skills)}: "
+                f"{', '.join(self._disabled_skills)}"
+            )
+        self._skill_commands = skill_commands(self._skills_plugin, self._disabled_skills)
         # Determine working directory based on mode
         # - Sandbox mode: Use /app (each sandbox is isolated, has .claude/ skills)
         # - Simple mode: Use per-thread workspace for session persistence
@@ -1160,40 +1225,11 @@ class InteractiveAgentSession:
                 thread_workspace = f"/tmp/sessions/{self.thread_id}"
             os.makedirs(thread_workspace, mode=0o700, exist_ok=True)  # pragma: allowlist secret
 
-            # Copy .claude/ skills to thread workspace if it doesn't exist yet
-            import shutil
+            thread_claude_dir = refresh_workspace_skills(Path(thread_workspace))
 
-            thread_claude_dir = os.path.join(thread_workspace, ".claude")
-            if not os.path.exists(thread_claude_dir):
-                source_claude_dir = "/app/.claude"
-                if os.path.exists(source_claude_dir):
-                    shutil.copytree(source_claude_dir, thread_claude_dir)
-
-                # Skills filtering (team-level): delete disabled skill dirs from
-                # this session's copy BEFORE the SDK scans .claude/skills/. Never
-                # touches the /app source. Resolution: env > team config.
-                if self.team_config:
-                    from config import (
-                        build_skill_name_map,
-                        parse_enabled_skills_env,
-                        remove_disabled_skill_dirs,
-                        resolve_enabled_skills,
-                    )
-
-                    workspace_skills_dir = os.path.join(thread_claude_dir, "skills")
-                    name_map = build_skill_name_map(workspace_skills_dir)
-                    enabled = resolve_enabled_skills(
-                        parse_enabled_skills_env(),
-                        self.team_config.skills,
-                        name_map,
-                    )
-                    removed = remove_disabled_skill_dirs(
-                        workspace_skills_dir, enabled, name_map
-                    )
-                    if removed:
-                        print(
-                            f"🧹 [AGENT] Skills filtered out {len(removed)}: {', '.join(removed)}"
-                        )
+            # Only to save the agent from finding them: _build_options denies them.
+            for name in self._disabled_skills:
+                shutil.rmtree(thread_claude_dir / "skills" / name, ignore_errors=True)  # pragma: allowlist secret
 
             cwd = thread_workspace
 
@@ -1210,16 +1246,25 @@ class InteractiveAgentSession:
         # --- Dynamic config from team config service ---
         system_prompt = None
         root_config = None
+        self._tool_policy = ToolPolicy(None, None, [])
+        self._skills_list = (
+            skills_prompt(self._skills_plugin, self._disabled_skills)
+            if self._skills_plugin.is_dir()
+            else ""
+        )
         if self.team_config:
             from config import (
                 build_delegation_addendum,
                 get_root_agent_config,
-                resolve_agent_tools,
                 resolve_model,
                 resolve_registered_agents,
             )
 
             root_config = get_root_agent_config(self.team_config)
+            subagent_configs = resolve_registered_agents(self.team_config)
+            self._tool_policy = ToolPolicy(
+                self.team_config.tools, root_config, subagent_configs.values()
+            )
 
             # Set system prompt directly (Method 4 from SDK docs)
             if root_config and root_config.prompt.system:
@@ -1239,18 +1284,20 @@ class InteractiveAgentSession:
             # Build subagents: reachability over sub_agents edges (KI-1 fix).
             # resolve_registered_agents already excludes the root and any agent
             # that is disabled, unreachable, or has no system prompt.
-            for name, agent_cfg in resolve_registered_agents(self.team_config).items():
+            for name, agent_cfg in subagent_configs.items():
                 sub_prompt = agent_cfg.prompt.system or ""
                 if ctx_block:
                     sub_prompt = sub_prompt + ctx_block
                 # Sub-agents get no preset and no append — guidance that is not in
                 # their prompt text does not reach them.
                 sub_prompt = sub_prompt + investigation_guidance_append()
+                if self._may_use_skills(name):
+                    sub_prompt = sub_prompt + self._skills_list
                 subagents[name] = AgentDefinition(
                     description=agent_cfg.description or f"{name} specialist",
                     prompt=sub_prompt,
                     model=resolve_model(agent_cfg.model.name),
-                    tools=resolve_agent_tools(agent_cfg.tools),
+                    tools=self._tool_policy.offered_tools(name),
                     maxTurns=agent_cfg.max_turns,
                 )
 
@@ -1266,6 +1313,8 @@ class InteractiveAgentSession:
                 print(f"📝 [AGENT] Appended team context ({len(ctx_block)} chars)")
 
             system_prompt = (system_prompt or "") + investigation_guidance_append()
+            if self._may_use_skills():
+                system_prompt = system_prompt + self._skills_list
             print(
                 "📝 [AGENT] Appended investigation guidance (memory + KG) to system prompt"
             )
@@ -1275,51 +1324,80 @@ class InteractiveAgentSession:
                 f"{', '.join(subagents.keys())}"
             )
 
-        # Resolve allowed tools from config or defaults.
-        # resolve_agent_tools returns None for wildcard/bogus (LangGraph) names,
-        # or a real SDK-tool subset when the config explicitly names valid tools.
-        allowed_tools = self.DEFAULT_TOOLS
-        if root_config:
-            resolved = resolve_agent_tools(root_config.tools)
-            if resolved is not None:
-                # A real SDK-tool subset was configured — honour it.
-                allowed_tools = resolved
-            else:
-                # Wildcard or stale LangGraph names → full DEFAULT_TOOLS minus
-                # any explicitly disabled entries.
-                tc = root_config.tools
-                allowed_tools = [t for t in self.DEFAULT_TOOLS if t not in tc.disabled]
+        offered = self._tool_policy.offered_tools()
+        allowed_tools = [t for t in self.DEFAULT_TOOLS if offered is None or t in offered]  # pragma: allowlist secret
 
         options_kwargs = dict(
             cwd=self._cwd,
+            # No settings files, CLAUDE.md, .mcp.json or skills found in the workspace:
+            # the agent's shell, a cloned repository or an attachment can put them
+            # there, and the CLI applies them even in the middle of a session.
+            setting_sources=[],
+            # Their results reach the model without passing the PostToolUse hook that
+            # labels tool output. Workflow agents also start without a known parent, and
+            # ScheduleWakeup runs its prompt later as the root agent. The CLI attaches the
+            # plan of plan mode itself, from a file that the agent's shell can change.
+            disallowed_tools=[
+                "Monitor",
+                "Workflow",
+                "ScheduleWakeup",
+                "EnterPlanMode",
+                "ExitPlanMode",
+                # Continues a finished sub-agent from a file that the agent's shell can change.
+                "SendMessage",
+                *(
+                    f"Skill({prefix}{name})"
+                    for name in self._disabled_skills
+                    for prefix in ("", SKILL_PREFIX)
+                ),
+            ],
+            settings=json.dumps(CLI_SETTINGS_FILE),
             allowed_tools=allowed_tools,
             permission_mode="acceptEdits",
             can_use_tool=self._can_use_tool_handler,
             include_partial_messages=True,  # Needed to get parent_tool_use_id for subagent tracking
             # Enables the Skill tool + auto-allows it (replaces deprecated "Skill"
-            # in allowed_tools). "all" is correct, not a widening: team-level
-            # filtering already deleted disabled skill dirs from the thread
-            # workspace above, so "all" only enables what's left on disk.
+            # in allowed_tools). "all" is correct, not a widening: disallowed_tools
+            # above denies the skills that the team disabled.
             skills="all",
             agents=subagents,
             hooks={
-                "PreToolUse": [HookMatcher(hooks=[self._async_pre_tool_use])],
-                "PostToolUse": [HookMatcher(hooks=[self._async_post_tool_use])],
+                "PreToolUse": [
+                    HookMatcher(hooks=[self._async_pre_tool_use], timeout=HOOK_TIMEOUT_SECONDS)
+                ],
+                "PostToolUse": [
+                    HookMatcher(hooks=[self._async_post_tool_use], timeout=HOOK_TIMEOUT_SECONDS)
+                ],
                 "PostToolUseFailure": [
                     HookMatcher(hooks=[self._async_post_tool_use_failure])
                 ],
                 "SubagentStart": [HookMatcher(hooks=[self._async_subagent_start])],
                 "SubagentStop": [HookMatcher(hooks=[self._async_subagent_stop])],
+                "PreCompact": [
+                    HookMatcher(hooks=[self._async_pre_compact], timeout=HOOK_TIMEOUT_SECONDS)
+                ],
+                "PostCompact": [
+                    HookMatcher(hooks=[self._async_post_compact], timeout=HOOK_TIMEOUT_SECONDS)
+                ],
+                # The CLI starts the session again after it compacts any agent.
+                "SessionStart": [
+                    HookMatcher(matcher="compact", hooks=[self._async_after_compaction])
+                ],
             },
             # Truthy guard is intentional: empty/blank id must never be forwarded
             # as --resume (empty string and None both mean "no prior session").
             **({"resume": self.resume} if self.resume else {}),
         )
+        if self._skills_plugin.is_dir():
+            options_kwargs["plugins"] = [
+                {"type": "local", "path": str(self._skills_plugin)}  # pragma: allowlist secret
+            ]
+        options_kwargs["env"] = dict(CLI_SETTINGS)
         if self.scope is not None:
             from session_scope import cli_wrapper
 
             options_kwargs["cli_path"] = str(cli_wrapper())
-            options_kwargs["env"] = self.scope.cli_env()
+            options_kwargs["env"].update(self.scope.cli_env())
 
         # Apply execution limits and model selection from root agent config
         if root_config:
@@ -1343,8 +1421,32 @@ class InteractiveAgentSession:
                 "preset": "claude_code",
                 "append": system_prompt,
             }
+        else:
+            options_kwargs["system_prompt"] = (
+                UNTRUSTED_CONTENT_POLICY.strip() + self._skills_list
+            )
 
         self.options = ClaudeAgentOptions(**options_kwargs)
+        self._compaction_guard = CompactionGuard(
+            self._apply_cli_settings, self._read_cli_settings
+        )
+
+    def _may_use_skills(self, agent_name: str | None = None) -> bool:
+        offered = self._tool_policy.offered_tools(agent_name)
+        return offered is None or "Skill" in offered
+
+    async def _apply_cli_settings(self, settings: dict) -> None:
+        # The SDK has no public method for this request of the CLI.
+        await self.client._query._send_control_request(
+            {"subtype": "apply_flag_settings", "settings": settings}
+        )
+
+    async def _read_cli_settings(self) -> dict:
+        """The settings that the CLI uses now, from all sources."""
+        answer = await self.client._query._send_control_request(
+            {"subtype": "get_settings"}
+        )
+        return answer["effective"]
 
     # ------------------------------------------------------------------
     # Agent registry + tool capture hooks
@@ -1403,11 +1505,17 @@ class InteractiveAgentSession:
                     "ended": False,
                 }
             )
+        tool_input = input_data.get("tool_input")
+        if tool_name == "Skill" and isinstance(tool_input, dict):
+            # Skills load as a plugin, so the model may use the name "opensre:<skill>".
+            # Memory and the UIs know them by their own name.
+            skill = str(tool_input.get("skill", ""))
+            tool_input = {**tool_input, "skill": skill.removeprefix(SKILL_PREFIX)}
         self._pending_tool_starts.append(
             {
                 "name": tool_name,
                 "tool_use_id": tool_use_id,
-                "input": input_data.get("tool_input"),
+                "input": tool_input,
                 "agent_id": invocation_id,
                 "agent_type": agent_type,
                 "parent_agent_id": parent_invocation_id,
@@ -1579,22 +1687,143 @@ class InteractiveAgentSession:
     # --- async trampolines for SDK registration (HookCallback requires Awaitable) ---
 
     async def _async_pre_tool_use(self, input_data, tool_use_id, context):
-        return self._on_pre_tool_use(input_data, tool_use_id, context)
+        # The CLI runs the tool if this hook raises, so an error must be a refusal.
+        try:
+            refusal = self._tool_policy.refusal(
+                input_data["tool_name"],
+                input_data.get("tool_use_id") or tool_use_id,
+                input_data.get("agent_id"),
+                input_data.get("agent_type"),
+            ) or await self._compaction_guard.refusal(input_data.get("agent_id"))
+        except Exception:
+            logger.exception("Could not check a tool call")
+            refusal = "The tool settings could not be checked, so the call is refused."
+        self._record(self._on_pre_tool_use, input_data, tool_use_id, context)
+        if refusal is None:
+            return {}
+        # The CLI sends no further event for a refused call.
+        self._record(
+            self._on_post_tool_use_failure,
+            {**input_data, "hook_event_name": "PostToolUseFailure", "error": refusal},
+            tool_use_id,
+            context,
+        )
+        return _hook_output(
+            "PreToolUse",
+            {"permissionDecision": "deny", "permissionDecisionReason": refusal},
+        )
+
+    @staticmethod
+    def _record(handler, input_data, tool_use_id, context) -> None:
+        """Run bookkeeping for the UI. It must not change what the hook returns."""
+        try:
+            handler(input_data, tool_use_id, context)
+        except Exception:
+            logger.exception("Could not record a hook event")
 
     async def _async_post_tool_use(self, input_data, tool_use_id, context):
-        return self._on_post_tool_use(input_data, tool_use_id, context)
+        self._record(self._on_post_tool_use, input_data, tool_use_id, context)
+        # The CLI shows the model the raw output if this hook raises or takes too long.
+        tool_name = str(input_data.get("tool_name", "Unknown"))
+        response = input_data.get("tool_response")
+        try:
+            self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
+            path = str((input_data.get("tool_input") or {}).get("file_path") or "")
+            if tool_name == "Read" and is_shipped_skill_text(path, self._cwd, response):
+                return {}
+            # In a thread, so that a large output does not hold up other sessions.
+            async with asyncio.timeout(LABEL_TIMEOUT_SECONDS):
+                fields = await asyncio.to_thread(label_tool_output, tool_name, response)
+        except Exception:
+            logger.exception("Could not label the output of %s, so it is withheld", tool_name)
+            try:
+                fields = withhold_tool_output(tool_name, response)
+            except Exception:
+                logger.exception("Could not withhold the output of %s", tool_name)
+                self._discard()
+                reason = f"The output of {tool_name} could not be labelled as untrusted."
+                return {"continue_": False, "stopReason": reason}
+        return _hook_output("PostToolUse", fields)
+
+    def _discard(self) -> None:
+        """End the session while the CLI waits for a hook, so before it uses the output.
+
+        It would keep the output in its history otherwise, where a later turn reads it.
+        """
+        self.discarded = True  # pragma: allowlist secret
+        self._discarded_session_id = self.session_id or self.resume
+        self.session_id = None
+        try:
+            self.client._transport._process.kill()
+        except Exception:
+            logger.exception("Could not stop the CLI at once")
+
+    def _delete_history(self) -> None:
+        """Remove what a resume would load, also after a restart of this server."""
+        config_dir = self.options.env.get("CLAUDE_CONFIG_DIR") or os.getenv(
+            "CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")
+        )
+        for path in Path(config_dir, "projects").glob(
+            f"*/{glob.escape(self._discarded_session_id)}*"
+        ):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
 
     async def _async_post_tool_use_failure(self, input_data, tool_use_id, context):
-        return self._on_post_tool_use_failure(input_data, tool_use_id, context)
+        self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
+        self._record(self._on_post_tool_use_failure, input_data, tool_use_id, context)
+        note = untrusted_note(input_data.get("tool_name", "Unknown"))
+        return _hook_output("PostToolUseFailure", {"additionalContext": note})
 
     async def _async_subagent_start(self, input_data, tool_use_id, context):
-        return self._on_subagent_start(input_data, tool_use_id, context)
+        agent_id = input_data.get("agent_id")
+        if agent_id:
+            self._tool_policy.agent_started(agent_id, input_data.get("agent_type"))
+            self._compaction_guard.agent_started(agent_id)
+        self._record(self._on_subagent_start, input_data, tool_use_id, context)
+        if input_data.get("agent_type") in self.options.agents:
+            return {}
+        # The agents built into the CLI do not get our system prompt.
+        guidance = UNTRUSTED_CONTENT_POLICY
+        if self._may_use_skills():
+            guidance += self._skills_list
+        return _hook_output("SubagentStart", {"additionalContext": guidance})
 
     async def _async_subagent_stop(self, input_data, tool_use_id, context):
+        self._tool_policy.agent_stopped(input_data.get("agent_id"))
+        self._compaction_guard.agent_stopped(input_data.get("agent_id"))
         return self._on_subagent_stop(input_data, tool_use_id, context)
 
+    async def _async_pre_compact(self, input_data, tool_use_id, context):
+        if await self._compaction_guard.compaction_started():
+            return {"systemMessage": SUMMARY_INSTRUCTIONS}
+        reason = "Files could not be kept out of the summary of the conversation."
+        return {"decision": "block", "reason": reason}
+
+    async def _async_post_compact(self, input_data, tool_use_id, context):
+        await self._compaction_guard.compaction_ended()
+        return {}
+
+    async def _async_after_compaction(self, input_data, tool_use_id, context):
+        return _hook_output("SessionStart", {"additionalContext": SUMMARY_NOTE})
+
+    def _escape_prompt(self, text: str) -> str:
+        allowed = self._skill_commands if self._may_use_skills() else ()
+        return escape_commands(escape_mentions(text), allowed)
+
     def _build_user_yield(self, content):
-        """Return SDK user message dict for the streaming input generator."""
+        """Return SDK user message dict for the streaming input generator.
+
+        Every prompt passes here: from users, chat bots, alerts and queued messages.
+        """
+        if isinstance(content, str):
+            content = self._escape_prompt(content)
+        else:
+            content = [
+                {**block, "text": self._escape_prompt(block["text"])}
+                if block["type"] == "text"
+                else block
+                for block in content
+            ]
         return {
             "type": "user",
             "message": {"role": "user", "content": content},
@@ -1674,6 +1903,7 @@ class InteractiveAgentSession:
         self._pending_tool_ends = []  # Reset pending tool ends
         self._pending_events = []  # For timeout events, etc.
         self._outstanding_background_tasks.clear()
+        self._tool_policy.start_turn()
         success = False
         error_occurred = False
         # Concurrent query(AsyncIterable) task — see note at create_task below.
@@ -1693,6 +1923,8 @@ class InteractiveAgentSession:
         RESPONSE_TIMEOUT = math.ceil(positive_number("AGENT_TIMEOUT_SECONDS", 600))
 
         try:
+            await self._compaction_guard.turn_started()
+
             # Build message - can be simple string or multimodal content
             # Always use generator pattern for consistency (even for simple text)
             # This is the recommended SDK pattern per the streaming input docs
@@ -1776,6 +2008,8 @@ class InteractiveAgentSession:
                 async with asyncio.timeout(RESPONSE_TIMEOUT):
                     while True:
                         async for message in self.client.receive_messages():
+                            if self.discarded:
+                                break
                             message_count += 1
                             if self._pending_consumed_event.is_set():
                                 self._pending_consumed_event.clear()
@@ -2038,6 +2272,8 @@ class InteractiveAgentSession:
                             self._pending_consumed_event.clear()
                             yield message_queued_event(self.thread_id, pending_count=0)
 
+                        if self.discarded:
+                            raise RuntimeError("an output could not be labelled")
                         if self._was_interrupted or not self._pending_messages:
                             break
 
@@ -2096,7 +2332,9 @@ class InteractiveAgentSession:
             traceback.print_exc()
 
             # Provide user-friendly messages for known issues; default to generic
-            if "buffer size" in error_msg.lower() or "1048576" in error_msg:
+            if self.discarded:
+                error_msg = DISCARDED_MESSAGE
+            elif "buffer size" in error_msg.lower() or "1048576" in error_msg:
                 error_msg = "Subagent produced too much output (SDK buffer limit). Try a simpler task."
             elif "decode" in error_msg.lower() and "json" in error_msg.lower():
                 error_msg = (
@@ -2220,6 +2458,8 @@ class InteractiveAgentSession:
             except Exception:
                 pass  # Ignore cleanup errors
             self.client = None
+        if self._discarded_session_id:
+            self._delete_history()
         # Drop this thread's observability state so it doesn't accumulate for
         # the lifetime of a long-running server process.
         observability_end_session(self.thread_id)

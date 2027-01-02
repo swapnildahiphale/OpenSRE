@@ -16,6 +16,7 @@ from src.core.audit_log import audit_logger
 from src.core.config_cache import get_config_cache
 from src.core.metrics import ADMIN_ACTIONS_TOTAL
 from src.core.security import get_token_pepper
+from src.core.tool_settings import tool_setting_warnings
 from src.crypto import EncryptionError
 from src.db.config_repository import (
     get_effective_config,
@@ -812,7 +813,7 @@ def admin_patch_node_config(
             auth_kind=principal.auth_kind,
             actor=principal.email or principal.subject,
         )
-        return {"config": merged}
+        return {"config": merged, "warnings": tool_setting_warnings(merged)}
     except ValueError as e:
         ADMIN_ACTIONS_TOTAL.labels("patch_node_config", "error").inc()
         raise HTTPException(status_code=400, detail=str(e))

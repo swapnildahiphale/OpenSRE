@@ -85,6 +85,8 @@ interface ToolMetadata {
   description: string;
   category: string;
   required_integrations: string[];
+  // Whether a tools setting can switch this tool on and off
+  enforced: boolean;
 }
 
 interface EffectiveConfig {
@@ -210,6 +212,7 @@ export default function AdminConfigPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   
   // Editing states
   const [agentDraft, setAgentDraft] = useState<Partial<AgentConfig>>({});
@@ -388,7 +391,7 @@ export default function AdminConfigPage() {
       const res = await fetch(`/api/admin/orgs/${identity.org_id}/nodes/${selectedNode}/tools`);
       if (res.ok) {
         const data = await res.json();
-        const tools: Array<{name: string; description: string; source: 'built-in' | 'mcp'}> = (data.tools || []).map((tool: any) => ({
+        const tools: Array<{name: string; description: string; source: 'built-in' | 'mcp'}> = (data.tools || []).filter((tool: any) => tool.enforced || tool.source === 'mcp').map((tool: any) => ({
           name: tool.id,
           description: tool.description || '',
           source: tool.source === 'mcp' ? 'mcp' as const : 'built-in' as const,
@@ -417,7 +420,6 @@ export default function AdminConfigPage() {
   }, [effectiveConfig]);
 
   useEffect(() => {
-    // Load tool metadata (all 178 built-in tools)
     const loadToolMetadata = async () => {
       try {
         const res = await fetch('/api/v1/tools/metadata');
@@ -437,6 +439,7 @@ export default function AdminConfigPage() {
     setSaving(true);
     setError(null);
     setSuccess(null);
+    setWarnings([]);
 
     try {
       const res = await fetch(
@@ -450,6 +453,7 @@ export default function AdminConfigPage() {
       
       if (res.ok) {
         setSuccess('Configuration saved successfully');
+        setWarnings((await res.json()).warnings || []);
         await loadConfig();
         setTimeout(() => setSuccess(null), 3000);
       } else {
@@ -511,11 +515,7 @@ export default function AdminConfigPage() {
       prompt: {
         system: '',
       },
-      tools: {
-        think: true,
-        llm_call: true,
-        web_search: true,
-      },
+      tools: { '*': true }, // pragma: allowlist secret
       sub_agents: {},
       mcps: {},
       max_turns: 20,
@@ -872,6 +872,11 @@ export default function AdminConfigPage() {
         {error && (
           <div className="mb-6 p-4 bg-red-900/30 border border-red-700 rounded-lg text-red-300 whitespace-pre-line">
             {error}
+          </div>
+        )}
+        {warnings.length > 0 && (
+          <div className="mb-6 p-4 bg-amber-900/30 border border-amber-700 rounded-lg text-amber-300 whitespace-pre-line">
+            {warnings.join('\n')}
           </div>
         )}
         {success && (
@@ -1773,7 +1778,8 @@ export default function AdminConfigPage() {
               <div>
                 <h2 className="text-lg font-semibold text-white">Built-in Tools</h2>
                 <p className="text-sm text-stone-400 mt-1">
-                  {toolMetadata.length} tools available across all categories
+                  Tools with a switch can be turned off for the whole team. The others are
+                  functions of skills: turn the skill off instead.
                 </p>
               </div>
             </div>
@@ -1828,23 +1834,25 @@ export default function AdminConfigPage() {
                                 </div>
                                 <p className="text-sm text-stone-400 mt-1">{tool.description}</p>
                               </div>
-                              <button
-                                onClick={() => handleToggleTool(tool.id, isEnabled)}
-                                disabled={saving}
-                                className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
-                              >
-                                {isEnabled ? (
-                                  <>
-                                    <ToggleRight className="w-4 h-4 text-green-500" />
-                                    <span className="text-xs text-green-500">Enabled</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <ToggleLeft className="w-4 h-4 text-stone-500" />
-                                    <span className="text-xs text-stone-500">Disabled</span>
-                                  </>
-                                )}
-                              </button>
+                              {tool.enforced && (
+                                <button
+                                  onClick={() => handleToggleTool(tool.id, isEnabled)}
+                                  disabled={saving}
+                                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
+                                >
+                                  {isEnabled ? (
+                                    <>
+                                      <ToggleRight className="w-4 h-4 text-green-500" />
+                                      <span className="text-xs text-green-500">Enabled</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ToggleLeft className="w-4 h-4 text-stone-500" />
+                                      <span className="text-xs text-stone-500">Disabled</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
                             </div>
                           </div>
                         );

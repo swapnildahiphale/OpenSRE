@@ -956,16 +956,23 @@ async def _open_scope(thread_id: str) -> SessionScope:
 
 
 async def _load_team_config(team_token: Optional[str]):
-    """The team's config, or None: the investigation then runs with the defaults."""  # pragma: allowlist secret
-    if not os.getenv("CONFIG_SERVICE_URL") or not team_token:
-        return None
-    try:
-        from config import load_team_config
+    """The team's config, or None when there is no config-service.
 
+    A config that cannot be loaded stops the investigation: running without it would
+    switch on tools that the team switched off.
+    """
+    if not os.getenv("CONFIG_SERVICE_URL"):
+        return None
+    from config import load_team_config
+
+    try:
+        if not team_token:
+            raise RuntimeError("config-service issued no team token; see the agent's log")
         team_config = await asyncio.to_thread(load_team_config, team_token)
     except Exception as e:
-        logger.warning(f"[BG] Failed to load team config (continuing without): {e}")
-        return None
+        raise RuntimeError(
+            f"Could not load the team configuration, so the investigation did not start: {e}"
+        ) from e
     logger.info(  # pragma: allowlist secret
         f"[BG] Loaded team config: {len(team_config.agents)} agents, "
         f"{sum(len(s.content) for s in (team_config.team_context or []))} chars team context"
@@ -1076,7 +1083,7 @@ async def agent_background_task(
                 turn_timeout + _PENDING_SLOT_SECONDS,
             )
 
-            # First message, or the previous session ended (idle, or its turn hung).
+            # First message, or the previous session ended (idle, discarded, or its turn hung).
             if session is None:
                 session = await _start_interactive_session(
                     thread_id, team_config, resume_session_id
@@ -1259,8 +1266,12 @@ async def agent_background_task(
                 )
                 # The next message starts a new session that resumes this one.
                 resume_session_id = sdk_session_id or resume_session_id
-                hung, session, scope = (session, scope), None, None
-                await _end_session(thread_id, *hung)
+            discarded = getattr(session, "discarded", False)
+            if discarded:
+                resume_session_id = None
+            if discarded or turn_deadline.expired():
+                ended, session, scope = (session, scope), None, None
+                await _end_session(thread_id, *ended)
 
             if _rid and thought_buffer:
                 await asyncio.to_thread(_flush_thoughts, _rid, thought_buffer)

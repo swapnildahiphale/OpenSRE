@@ -297,6 +297,8 @@ async def get_or_create_session(
     """
     global _team_config, _team_config_loaded
     async with _session_lock:
+        if thread_id in _sessions and _sessions[thread_id].discarded:
+            await _sessions.pop(thread_id).cleanup()
         if thread_id not in _sessions:
             # Load team config once per sandbox lifetime
             if not _team_config_loaded:

@@ -17,7 +17,6 @@ import json
 import uuid
 
 from sqlalchemy.orm import Session
-from src.core.tools_catalog import BUILT_IN_TOOLS_METADATA
 from src.db.models import Template
 from src.db.session import get_session_maker
 
@@ -243,111 +242,13 @@ def extract_metadata(template_json: dict) -> dict:
 
 
 def extract_requirements(template_json: dict) -> tuple:
-    """Extract required MCPs and tools from template JSON."""
-    # Extract tools from all agents
-    # Tools are defined as {"tool_name": true/false} in agent config
-    all_tools = set()
-    agents = template_json.get("agents", {})
-    for agent in agents.values():
-        tools_config = agent.get("tools", {})
-        # Tools are defined as dict with tool_name: true/false
-        if isinstance(tools_config, dict):
-            enabled_tools = [
-                tool_name
-                for tool_name, enabled in tools_config.items()
-                if enabled is True
-            ]
-            all_tools.update(enabled_tools)
-
-    # Derive required MCPs/integrations from tool names
-    # Map tool prefixes to integration names
-    required_mcps = derive_integrations_from_tools(all_tools)
-
-    return required_mcps, list(all_tools)
-
-
-def derive_integrations_from_tools(tools: set) -> list:
-    """
-    Derive required integrations from tool names using the tools catalog.
-
-    Uses the authoritative BUILT_IN_TOOLS_METADATA to look up each tool's
-    required_integrations, then maps integration IDs to display names.
-    """
-    # Build lookup dict from tools catalog: tool_id -> required_integrations
-    tool_to_integrations = {
-        tool["id"]: tool.get("required_integrations", [])
-        for tool in BUILT_IN_TOOLS_METADATA
-    }
-
-    # Map integration IDs to human-readable display names
-    integration_display_names = {
-        "kubernetes": "Kubernetes",
-        "aws": "AWS",
-        "github": "GitHub",
-        "gitlab": "GitLab",
-        "slack": "Slack",
-        "pagerduty": "PagerDuty",
-        "opsgenie": "Opsgenie",
-        "incidentio": "Incident.io",
-        "datadog": "Datadog",
-        "prometheus": "Prometheus",
-        "grafana": "Grafana",
-        "newrelic": "New Relic",
-        "sentry": "Sentry",
-        "splunk": "Splunk",
-        "elasticsearch": "Elasticsearch",
-        "coralogix": "Coralogix",
-        "snowflake": "Snowflake",
-        "bigquery": "BigQuery",
-        "postgresql": "PostgreSQL",
-        "mysql": "MySQL",
-        "kafka": "Kafka",
-        "schema_registry": "Schema Registry",
-        "kafka_connect": "Kafka Connect",
-        "confluence": "Confluence",
-        "jira": "Jira",
-        "linear": "Linear",
-        "notion": "Notion",
-        "google_docs": "Google Docs",
-        "msteams": "Microsoft Teams",
-        "gcp": "GCP",
-        "sourcegraph": "Sourcegraph",
-    }
-
-    # Collect all integration IDs from the tools
-    integration_ids = set()
-    for tool in tools:
-        if tool in tool_to_integrations:
-            integration_ids.update(tool_to_integrations[tool])
-
-    # Convert to display names
-    integrations = set()
-    for integration_id in integration_ids:
-        display_name = integration_display_names.get(
-            integration_id, integration_id.title()
-        )
-        integrations.add(display_name)
-
-    # Sort for consistent display order (most relevant first)
-    priority_order = [
-        "Slack",
-        "GitHub",
-        "Kubernetes",
-        "AWS",
-        "Datadog",
-        "Prometheus",
-        "PagerDuty",
-        "Grafana",
-    ]
-    sorted_integrations = []
-    for integration in priority_order:
-        if integration in integrations:
-            sorted_integrations.append(integration)
-            integrations.remove(integration)
-    # Add remaining integrations alphabetically
-    sorted_integrations.extend(sorted(integrations))
-
-    return sorted_integrations
+    """Return the integrations a template needs and the tools its agents may use."""
+    tools = set()
+    for agent in template_json.get("agents", {}).values():
+        setting = dict(agent.get("tools", {}))
+        tools.update(setting.pop("enabled", []))
+        tools.update(name for name, enabled in setting.items() if enabled is True)  # pragma: allowlist secret
+    return template_json.get("$required_integrations", []), sorted(tools)
 
 
 def count_agents(template_json: dict) -> int:

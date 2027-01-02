@@ -4,6 +4,7 @@ These fail when LangGraph-era shapes reappear: tools that are not SDK tools,
 prompts naming tools that do not exist, sub_agents edges pointing at nothing.
 """
 
+import glob
 import json
 import os
 import re
@@ -258,3 +259,38 @@ def test_planner_prompt_emits_structured_report_scoped_to_final_message():
         or "not on follow-up" in prompt.lower()
         or "not on ordinary follow-up" in prompt.lower()
     )
+
+
+def test_the_catalog_marks_exactly_the_tools_that_a_setting_controls():
+    from core.tools_catalog import BUILT_IN_TOOLS_METADATA
+    from tool_policy import _RENAMED, KNOWN_TOOLS
+
+    for tool in BUILT_IN_TOOLS_METADATA:
+        assert (tool["id"] in KNOWN_TOOLS) == tool.get("enforced", False), tool["id"]
+        assert tool["id"] not in _RENAMED and tool["id"] not in _PHANTOM_TOOLS
+
+
+def test_template_tools_exist_and_reach_the_sub_agents():
+    from config import _coerce_tools
+    from tool_policy import KNOWN_TOOLS, tool_rule
+
+    for path in glob.glob(os.path.join(os.path.dirname(_TEMPLATE), "*.json")):
+        with open(path) as f:
+            agents = json.load(f)["agents"]
+        rules = {
+            name: tool_rule(_coerce_tools(cfg.get("tools")), name) for name, cfg in agents.items()
+        }
+        for name, cfg in agents.items():
+            for tool in cfg.get("tools") or {}:
+                assert tool in KNOWN_TOOLS, f"{path}: {name} names unknown tool {tool!r}"
+            for child in cfg.get("sub_agents") or {}:
+                assert rules[name].permits("Agent"), f"{path}: {name} cannot start {child}"
+                for tool in agents[child].get("tools") or {}:
+                    assert rules[name].permits(tool), f"{path}: {child} cannot use {tool}"
+
+
+def test_config_service_knows_the_names_that_a_tools_setting_can_use():
+    from core.tool_settings import KNOWN_TOOL_NAMES
+    from tool_policy import _RENAMED, KNOWN_TOOLS
+
+    assert KNOWN_TOOL_NAMES == {name.lower() for name in KNOWN_TOOLS} | set(_RENAMED)

@@ -414,11 +414,10 @@ def get_default_agent_config() -> Dict[str, Any]:
     competes against its own built-in general-purpose agent, so each one names
     concrete signals rather than a role.
 
-    Tools are deliberately not declared. `resolve_agent_tools()` returns None
-    for anything that is not an SDK tool name, so agents inherit the session
-    tool set; declaring names here would only document a restriction that does
-    not apply. Model sampling knobs are absent because the SDK cannot express
-    them.
+    Tools are deliberately not declared, so agents get every tool of the session.
+    A tools setting is an allowlist that sre-agent enforces, and a sub-agent never gets
+    a tool that the agent above it does not have. Model sampling knobs are absent
+    because the SDK cannot express them.
     """
     return {
         "agents": {

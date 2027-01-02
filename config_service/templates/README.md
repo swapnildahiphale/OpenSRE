@@ -7,7 +7,6 @@ This directory contains all production-ready templates for the OpenSRE AI SRE pl
 Templates are pre-configured multi-agent systems optimized for specific use cases. Each template includes:
 - Agent topology (which agents, how they delegate)
 - Specialized prompts for the use case
-- Curated tool selection
 - MCP/integration requirements
 - Runtime configurations
 
@@ -179,6 +178,8 @@ cd config_service
 python scripts/seed_templates.py
 ```
 
+No service runs this, so run it after each upgrade. It updates the templates whose version changed and deletes those that are not in this directory; `--no-cleanup` keeps them. Teams that applied a template keep their copy until they apply it again.
+
 ### Applying a Template (Web UI)
 
 1. Navigate to `/team/templates`
@@ -218,6 +219,7 @@ Each template JSON follows this structure:
   "$description": "Brief description",
   "$category": "category-name",
   "$version": "1.0.0",
+  "$required_integrations": ["GitHub", "Slack"],
 
   "agents": {
     "agent_name": {
@@ -227,7 +229,7 @@ Each template JSON follows this structure:
       "model": { "name": "inherit" },
       "prompt": { "system": "Agent system prompt" },
       "max_turns": 50,
-      "tools": { "enabled": [...], "disabled": [] },
+      "tools": { "enabled": ["Skill", "Bash", "Read"] },
       "sub_agents": { "child_agent_name": true }
     }
   },
@@ -247,6 +249,8 @@ Each template JSON follows this structure:
   }
 }
 ```
+
+Leave `tools` out to allow everything, as the templates here do. It is an allowlist that the agent enforces. Use the names that `/api/v1/tools/metadata` marks as `enforced`; other names have no effect and give a warning when the configuration is saved. An agent with `sub_agents` needs `Agent` and every tool that its sub-agents use.
 
 ## Creating New Templates
 

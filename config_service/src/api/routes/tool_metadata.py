@@ -33,6 +33,7 @@ class ToolMetadataResponse(BaseModel):
     optional_integrations: List[str] = (
         []
     )  # Optional integrations that enhance functionality (future use)
+    enforced: bool = False  # Whether a tools setting can switch this tool on and off
 
 
 class ToolMetadataListResponse(BaseModel):

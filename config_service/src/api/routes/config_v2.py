@@ -22,6 +22,7 @@ from ...core.hierarchical_config import (
     get_full_default_config,
 )
 from ...core.security import get_token_pepper
+from ...core.tool_settings import tool_setting_warnings
 from ...core.yaml_config import write_config_to_yaml
 from ...db import config_repository as repo
 from ...db.models import OrgSettings
@@ -127,6 +128,7 @@ class ConfigResponse(BaseModel):
     version: int
     updated_at: Optional[datetime]
     updated_by: Optional[str]
+    warnings: List[str] = []
 
 
 class EffectiveConfigResponse(BaseModel):
@@ -145,6 +147,7 @@ class ValidationResponse(BaseModel):
     valid: bool
     missing_required: List[Dict[str, Any]]
     errors: List[str]
+    warnings: List[str] = []
 
 
 class FieldDefinitionResponse(BaseModel):
@@ -372,6 +375,7 @@ async def update_config(
             version=updated_config.version,
             updated_at=updated_config.updated_at,
             updated_by=updated_config.updated_by,
+            warnings=tool_setting_warnings(updated_config.config_json),
         )
 
     except ValueError as e:
@@ -413,6 +417,9 @@ async def validate_config(
             valid=result["valid"],
             missing_required=result["missing_required"],
             errors=result["errors"],
+            warnings=tool_setting_warnings(
+                repo.get_effective_config(db, org_id, node_id)
+            ),
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1089,6 +1096,7 @@ async def update_my_config(
             version=updated_config.version,
             updated_at=updated_config.updated_at,
             updated_by=updated_config.updated_by,
+            warnings=tool_setting_warnings(updated_config.config_json),
         )
 
     except ValueError as e:

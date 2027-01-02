@@ -434,6 +434,8 @@ export default function TeamToolsPage() {
       });
 
       if (patchRes.ok) {
+        const warnings: string[] = (await patchRes.json()).warnings || [];
+        setMessage(warnings.length > 0 ? { type: 'info', text: warnings.join(' ') } : null); // pragma: allowlist secret
         // Update local state immediately
         setItems(prev => prev.map(i =>
           i.id === item.id ? { ...i, enabled: !i.enabled } : i

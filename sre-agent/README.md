@@ -37,12 +37,18 @@ Each agent in your team config supports:
 - **`enabled`** (bool): Whether this agent is active
 - **`description`** (str): Routing hint the SDK uses to select this sub-agent
 - **`prompt.system`** (str): Agent's system prompt defining its role and behavior
-- **`tools.enabled`** (list): Allowed tools (`["*"]` for all)
-- **`tools.disabled`** (list): Tools to exclude from enabled set
+- **`tools.enabled`** (list): The only tools the agent may use (default `["*"]`, all; `[]` means none). Names ignore case and can end in `*`; `mcp__<server>` covers a whole server. Unknown names grant nothing and are logged <!-- pragma: allowlist secret -->
+- **`tools.disabled`** (list): Tools the agent may not use, even if `enabled` lists them
+- **`tools.<name>`** (bool): Short form of the two lists, which the web console writes. With only `false` entries, every other tool stays on
 - **`model.name`** (str): Model to use for this agent, or `"inherit"` for the root model
 - **`max_turns`** (int): Maximum conversation turns (prevents infinite loops)
 - **`sub_agents`** (object): Allowed child agents `{agent_name: bool}` for routing enforcement
 - **`skills`** (object): Per-agent skill enable/disable overrides
+
+Tool settings are enforced on every call. A sub-agent, including the built-in ones
+such as `general-purpose`, can use only the tools that its own settings and those of
+every agent above it permit, so the root agent needs every tool that its sub-agents
+need. A team-level `tools` map (`{"Bash": false}`) switches a tool off for all agents.
 
 Only `model.name` is expressible through the Claude Agent SDK — sampling
 parameters (`temperature`, `top_p`) and response limits (`max_tokens`) have
@@ -123,6 +129,14 @@ AGENT_CHILD_ENV_ALLOW=DATADOG_API_KEY,DATADOG_APP_KEY
 ```
 
 All sessions share one OS user, so simple mode supports one team per deployment. See [SECURITY.md](../SECURITY.md#one-team-per-deployment).
+
+### Untrusted content
+
+Tool output, files and recalled memory reach the model labelled as untrusted data (`untrusted_content.py`), and `tool_policy.py` refuses the tools that the settings of the team, the agent or an agent above it switch off. The session loads its skills from the shipped copy (`skill_files.py`) and ignores `CLAUDE.md`, `.claude/settings.json`, `.mcp.json` and skills in the workspace. See [SECURITY.md](../SECURITY.md#untrusted-content) for what this does and does not prevent.
+
+A new skill script needs no extra work: everything it prints is labelled. Code that puts stored or fetched text into a prompt itself must use `wrap_untrusted()`.
+
+The CLI's own file attachments are off, including `@path` in prompts (`compaction_guard.py`, `escape_mentions()`) and plan files (`CLI_SETTINGS_FILE`). A prompt that starts with `/` is plain text unless it names an enabled skill (`escape_commands()`). `SendMessage` is off, because it reloads the history of a sub-agent from a file that the shell can change. Run `tests/test_attachments_cli.py` after every upgrade of `claude-agent-sdk`: it checks this with the real CLI.
 
 ### Simple Investigation
 
@@ -238,7 +252,7 @@ Skills are automatically invoked when relevant to the task. Located in `.claude/
 
 The agent has episodic memory that stores and retrieves past investigation episodes:
 
-- **Pre-investigation**: Similar past episodes and strategies injected into agent context
+- **During an investigation**: The agent searches past episodes and strategies with the `memory-search` skill. They are unverified hints: the agent confirms them with live evidence
 - **Post-investigation**: LLM extracts structured episode metadata (summary, root cause, services, severity)
 - **Strategy generation**: After 2+ similar episodes, LLM generates reusable investigation strategies
 
