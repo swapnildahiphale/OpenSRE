@@ -235,6 +235,10 @@ Integration values in a team's config (the config editor) are not encrypted with
 
 Callers read one org's credentials with a signed, short-lived token (see `config_service/README.md`). Set `services.configService.requireSignedCredentialReads: true` to refuse the raw shared secret there. The agent supports this; leave it off while a caller that sends the raw secret still reads credentials. <!-- pragma: allowlist secret -->
 
+## MCP server preview (optional)
+
+"Preview Tools" in the web console is off after an install or upgrade. MCP servers can still be added; they are saved without a tool list. To let admins use preview, set `services.configService.mcpPreview.enabled: true`. It runs commands inside the config-service pod, so read [SECURITY.md](../SECURITY.md#mcp-server-preview) first.  <!-- pragma: allowlist secret -->
+
 ## Neo4j backups (optional)
 
 Community Neo4j has no online backup. The chart can run a nightly offline dump to S3 (`neo4j.backup.enabled`). The database is scaled to 0 for a few minutes. See `charts/opensre/values.examples/site-overlay.yaml.example` for the knobs. Restore is `neo4j-admin database load` against the data PVC using the same image; keep that procedure in the site runbook, not in public examples with real bucket names.

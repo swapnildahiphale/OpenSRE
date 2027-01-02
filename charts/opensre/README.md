@@ -47,6 +47,8 @@ The render fails when a pod would reference a secret that has no source:
 
 `services.configService.requireSignedCredentialReads: true` makes config-service refuse the raw shared secret on credential reads; turn it on once every caller sends signed service tokens (`config_service/README.md`). <!-- pragma: allowlist secret -->
 
+**MCP server preview** is off. `services.configService.mcpPreview.enabled: true` lets admins start MCP servers inside the config-service pod; `mcpPreview.allowedCommands` (default `npx,uvx`) limits which commands. It needs no secret, so External Secrets does not change. The chart always sets `MCP_PREVIEW_ENABLED` and `MCP_PREVIEW_ALLOWED_COMMANDS`, so the same keys in `opensre-config-service-env` have no effect. Nodes need Linux 5.19 or later with Landlock. Read [MCP server preview](../../SECURITY.md#mcp-server-preview) first.  <!-- pragma: allowlist secret -->
+
 **k8s-gateway**: `/api/v1/internal/k8s-clusters/*` now requires `X-Internal-Service`. The chart passes `INTERNAL_SERVICE_SECRET` to the gateway, but the gateway image must be a version that sends it.
 
 Optional (single-tenant/dev):

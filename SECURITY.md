@@ -153,6 +153,7 @@ Use this checklist before exposing any OpenSRE deployment beyond a personal lapt
 - [ ] Sandbox mode only: **`SANDBOX_TOKEN_SECRET`** set on sre-agent and sandbox-router, 32+ characters and different from `INVESTIGATE_AUTH_TOKEN`. Neither value may be added to a sandbox pod; each sandbox gets its own derived credential.
 - [ ] Sandbox mode only: a NetworkPolicy controller enforces the sandbox ingress policies, and `services.agent.sandbox.directK8s` stays `false`. When it is on, sandboxes get a Kubernetes token: give it no access to the sandbox namespace. Reading `secrets` there exposes every sandbox's JWT, team token and credentials (and the warm pool's `SANDBOX_TOKEN_SECRET`), and `pods/exec` or creating pods is equivalent.
 - [ ] Sandbox mode only: the sandbox namespace holds one Secret per direct sandbox (label `component=sandbox-credentials`). Limit who can read Secrets there, and enable encryption at rest for them. Run agent-sandbox v0.1.1 or a later supported version: v0.1.0 leaves these Secrets behind when a sandbox expires.
+- [ ] `MCP_PREVIEW_ENABLED` is unset or `false` on config-service, unless you need it and have read [MCP server preview](#mcp-server-preview).
 - [ ] `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV` is unset everywhere outside developer workstations. <!-- pragma: allowlist secret -->
 - [ ] Sandbox mode with k8s-gateway: sandboxes never get `INTERNAL_SERVICE_SECRET`. They reach the gateway through sandbox-router with a token limited to their own org for 24 hours; deleting the sandbox does not revoke it. The gateway itself must check `X-Internal-Service` and that the `cluster_id` belongs to the org.
 - [ ] Agent port (8001/8000) not published to `0.0.0.0`; all traffic enters via the proxy.
@@ -217,6 +218,29 @@ OpenSRE agents execute commands against your infrastructure (kubectl, AWS CLI, e
 - Secrets never touch the agent (injected by proxy)
 - Approval workflows for critical operations
 - Full audit trail of all actions
+
+### MCP server preview
+
+"Preview Tools" in the web console (`POST /api/v1/team/mcp-servers/preview`) starts an MCP server inside config-service and lists its tools. The caller chooses the command, so **whoever may use it can run code in that container**.
+
+| Control | Behaviour |
+|---|---|
+| Off by default | HTTP 403 until `MCP_PREVIEW_ENABLED=true` (Helm: `services.configService.mcpPreview.enabled`) |  <!-- pragma: allowlist secret -->
+| Who | `ADMIN_TOKEN`, an org admin token, or an OIDC admin. A team login gets 403, and the console says so |  <!-- pragma: allowlist secret -->
+| Command | A bare name from `MCP_PREVIEW_ALLOWED_COMMANDS` (default `npx,uvx`), looked up in the system directories. No shell |  <!-- pragma: allowlist secret -->
+| Environment | `PATH`, `HOME`, `TMPDIR`, `LANG` and the variables in the request. Nothing from config-service |
+| Files and processes | Landlock: read system directories, write one temporary directory that is deleted afterwards. `/repo/.env`, `/app`, Kubernetes service account tokens and the environment of config-service are out of reach |
+| Limits | 30 seconds in total, 1 MB of output, 60 seconds of CPU per process, 256 MB per file, 2 previews at a time. Every process the server started is killed at the end |
+
+It needs Linux 5.19 or later with Landlock. Where that is missing, nothing is started and the preview returns an error.
+
+**The command allowlist is not a sandbox.** `npx` and `uvx` download and run any package, and `npx -c` runs shell code. The list keeps out tools you did not intend; Landlock and the clean environment are what protect the secrets. Adding `python3`, `node` or `sh` saves the download step for someone with an admin login, and allows servers that are already installed.  <!-- pragma: allowlist secret -->
+
+**What it does not stop:** the process has config-service's network access, so it can reach the internet, other services in the cluster and, where nothing blocks it, the cloud metadata address. Memory and total disk use are limited only by the container. On kernels before 6.12 it can also send signals to config-service, and before 6.2 truncate files that config-service owns. Restrict egress with a NetworkPolicy, or keep preview off and add servers without it: the console saves them without a tool list.
+
+The Preview Tools button is on a team page, which an `ADMIN_TOKEN` or org admin token login cannot open. Those admins call the API; see [config_service/README.md](config_service/README.md#mcp-server-preview).  <!-- pragma: allowlist secret -->
+
+Saved MCP servers are configuration only. No OpenSRE service starts them.
 
 ### LLM Prompt Injection
 

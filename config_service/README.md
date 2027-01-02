@@ -38,6 +38,31 @@ Secrets that match a value published in this repository, or a `change-me` style 
 
 Generate `INTERNAL_SERVICE_SECRET` with `openssl rand -hex 32`. Generate `ENCRYPTION_KEY` with `python3 scripts/generate-encryption-key.py`. Docker Compose and Helm wire these — see repo root `.env.example` and `charts/opensre/README.md`.
 
+## MCP server preview
+
+`POST /api/v1/team/mcp-servers/preview` starts the MCP server in the request and lists its tools. It is off by default and for admins only.  <!-- pragma: allowlist secret -->
+
+| Variable | If unset | |
+|---|---|---|
+| `MCP_PREVIEW_ENABLED` | `false` | `true` turns it on. Until then the route answers 403 |  <!-- pragma: allowlist secret -->
+| `MCP_PREVIEW_ALLOWED_COMMANDS` | `npx,uvx` | Commands it may start, comma separated, names only. Empty allows none |
+
+| Answer | Meaning |
+|---|---|
+| 401 | No valid login |
+| 403 | A team login, or preview is disabled. `detail` says which |
+| 400 | The command or a variable name is not allowed |
+| 200, `success: false` | The server was started and did not list its tools. `error_details` ends with its error output |
+
+```bash
+AUTH="Authorization: Bearer $ADMIN_TOKEN"  # pragma: allowlist secret
+curl -X POST "$CONFIG_SERVICE_URL/api/v1/team/mcp-servers/preview" \
+  -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"name": "time", "command": "uvx", "args": ["mcp-server-time"]}'
+```
+
+The process runs in `src/mcp_sandbox.py`. Limits and remaining risks: [SECURITY.md](../SECURITY.md#mcp-server-preview).
+
 ## Key behaviors
 
 - **Merge semantics**: dicts merge recursively, lists replace entirely, scalars replace.
