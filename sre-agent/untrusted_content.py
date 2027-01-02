@@ -98,7 +98,7 @@ def label_tool_output(tool_name: str, response) -> dict:
     output, so only strings change. Reserved tags are escaped in all of them. The main
     text is also wrapped when its place is known; any other shape gets a note.
     """
-    escaped = _escape_strings(response)
+    escaped = _map_strings(response, _escape)
     changed = {"updatedToolOutput": escaped} if escaped != response else {}
     if tool_name in _NO_EXTERNAL_CONTENT:
         return changed
@@ -114,13 +114,33 @@ def label_tool_output(tool_name: str, response) -> dict:
     return {"updatedToolOutput": wrapped}
 
 
-def _escape_strings(value):
+def withhold_tool_output(tool_name: str, response) -> dict:
+    """PostToolUse fields for an output that could not be labelled.
+
+    The text is replaced where its place is known. In any other shape a replacement could
+    be discarded, which would let the original through, so every tag is broken instead.
+    """
+    notice = wrap_untrusted(
+        "The platform could not label this output, so it is withheld. The tool did run. "
+        "Try a command with less output.",
+        tool_name,
+    )
+    withheld = _wrap_known_shape(tool_name, response, lambda text: notice)
+    if withheld is not None:
+        return {"updatedToolOutput": withheld}
+    return {
+        "updatedToolOutput": _map_strings(response, lambda text: text.replace("<", "&lt;")),
+        "additionalContext": untrusted_note(tool_name),
+    }
+
+
+def _map_strings(value, change: Callable[[str], str]):
     if isinstance(value, str):
-        return _escape(value)
+        return change(value)
     if isinstance(value, list):
-        return [_escape_strings(item) for item in value]
+        return [_map_strings(item, change) for item in value]
     if isinstance(value, dict):
-        return {key: _escape_strings(item) for key, item in value.items()}
+        return {key: _map_strings(item, change) for key, item in value.items()}
     return value
 
 

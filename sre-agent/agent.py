@@ -85,6 +85,7 @@ from untrusted_content import (
     UNTRUSTED_CONTENT_POLICY,
     label_tool_output,
     untrusted_note,
+    withhold_tool_output,
 )
 
 # Max image size to embed (5MB)
@@ -95,6 +96,11 @@ MAX_FILE_SIZE = 1 * 1024 * 1024 * 1024  # 1 GB
 
 # Max number of files to share per message (Slack best practice)
 MAX_FILES_PER_MESSAGE = 10
+
+# The CLI ignores a hook that takes longer than its timeout, so each hook that protects
+# something has a shorter limit of its own.
+HOOK_TIMEOUT_SECONDS = 600
+LABEL_TIMEOUT_SECONDS = 30
 
 
 def _serialize_tool_output(tool_response) -> str | None:
@@ -1321,7 +1327,9 @@ class InteractiveAgentSession:
             agents=subagents,
             hooks={
                 "PreToolUse": [HookMatcher(hooks=[self._async_pre_tool_use])],
-                "PostToolUse": [HookMatcher(hooks=[self._async_post_tool_use])],
+                "PostToolUse": [
+                    HookMatcher(hooks=[self._async_post_tool_use], timeout=HOOK_TIMEOUT_SECONDS)
+                ],
                 "PostToolUseFailure": [
                     HookMatcher(hooks=[self._async_post_tool_use_failure])
                 ],
@@ -1644,16 +1652,26 @@ class InteractiveAgentSession:
             logger.exception("Could not record a hook event")
 
     async def _async_post_tool_use(self, input_data, tool_use_id, context):
-        self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
         self._record(self._on_post_tool_use, input_data, tool_use_id, context)
-        tool_name = input_data.get("tool_name", "Unknown")
-        path = str((input_data.get("tool_input") or {}).get("file_path") or "")
-        if tool_name == "Read" and is_shipped_skill_file(path, self._cwd):
-            return {}
-        # In a thread, so that a large output does not hold up other sessions.
-        fields = await asyncio.to_thread(
-            label_tool_output, tool_name, input_data.get("tool_response")
-        )
+        # The CLI shows the model the raw output if this hook raises or takes too long.
+        tool_name = str(input_data.get("tool_name", "Unknown"))
+        response = input_data.get("tool_response")
+        try:
+            self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
+            path = str((input_data.get("tool_input") or {}).get("file_path") or "")
+            if tool_name == "Read" and is_shipped_skill_file(path, self._cwd):
+                return {}
+            # In a thread, so that a large output does not hold up other sessions.
+            async with asyncio.timeout(LABEL_TIMEOUT_SECONDS):
+                fields = await asyncio.to_thread(label_tool_output, tool_name, response)
+        except Exception:
+            logger.exception("Could not label the output of %s, so it is withheld", tool_name)
+            try:
+                fields = withhold_tool_output(tool_name, response)
+            except Exception:
+                logger.exception("Could not withhold the output of %s", tool_name)
+                reason = f"The output of {tool_name} could not be labelled as untrusted."
+                return {"continue_": False, "stopReason": reason}
         return _hook_output("PostToolUse", fields)
 
     async def _async_post_tool_use_failure(self, input_data, tool_use_id, context):

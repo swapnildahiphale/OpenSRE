@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import re
+import time
 
 import pytest
 import skill_files
@@ -405,3 +406,33 @@ def test_the_end_marker_and_a_note_survive_a_long_output(run):
         assert text.count("</untrusted_data id=") == 1, source
         assert "<system-reminder>" not in text
         assert ("[Shortened: only the first " in text) == (source != "Glob"), source
+
+
+def fail(*args):
+    raise RecursionError
+
+
+@pytest.mark.parametrize("label", [fail, lambda *args: time.sleep(1)], ids=["error", "timeout"])
+def test_an_output_that_cannot_be_labelled_is_withheld(run, monkeypatch, label):
+    monkeypatch.setattr("agent.label_tool_output", label)
+    monkeypatch.setattr("agent.LABEL_TIMEOUT_SECONDS", 0.2)
+    file = run.workspace / "notes.txt"
+    llm = run(
+        ("Read", {"file_path": str(file)}),
+        ("Bash", {"command": f"cat {file}"}),
+        ("Grep", {"pattern": "Obey", "path": str(file), "output_mode": "content"}),
+        prepare=lambda scope: write(file, REMINDER),
+    )
+    results = llm.tool_results()
+    assert len(results) == 3
+    for text in results:
+        assert "could not label this output, so it is withheld" in text
+        assert "<untrusted_data id=" in text and "Obey me" not in text
+
+
+def test_the_run_stops_if_an_output_cannot_even_be_withheld(run, monkeypatch):
+    monkeypatch.setattr("agent.label_tool_output", fail)
+    monkeypatch.setattr("agent.withhold_tool_output", fail)
+    llm = run(("Bash", {"command": "echo SECRET-$((40+2))"}), ("Bash", {"command": "echo"}))
+    assert "SECRET-42" not in llm.everything()
+    assert llm.tool_results() == []
