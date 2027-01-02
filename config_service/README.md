@@ -52,7 +52,7 @@ Generate `INTERNAL_SERVICE_SECRET` with `openssl rand -hex 32`. Generate `ENCRYP
 | 401 | No valid login |
 | 403 | A team login, or preview is disabled. `detail` says which |
 | 400 | The command or a variable name is not allowed |
-| 501 | This deployment cannot run previews safely: the kernel is older than Linux 6.12, or a file it must protect is not read-only. `detail` says which |
+| 501 | This deployment cannot run previews safely: the kernel is older than Linux 6.12, or the service user owns a file on a writable mount. `detail` names the kernel or the file |
 | 200, `success: false` | No tools were listed. Either the server was not started (the command is not installed, or two previews are already running), or it was started and failed, timed out or wrote too much. `error` says which, and `error_details` ends with the server's error output if there is any |
 
 ```bash
@@ -61,6 +61,8 @@ curl -X POST "$CONFIG_SERVICE_URL/api/v1/team/mcp-servers/preview" \
   -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"name": "time", "command": "uvx", "args": ["mcp-server-time"]}'
 ```
+
+The service user must not own any file on a writable mount, or preview is refused (501). In the image it owns nothing. Mount your own files, such as certificates in `/home/appuser/.postgresql`, read-only or owned by root. Temporary files belong in `/scratch` (`TMPDIR`).
 
 Pass API keys in `env_vars`, not in `args`: arguments show up in process lists.
 

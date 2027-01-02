@@ -10,12 +10,13 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import IO, Any, AsyncIterator, Dict, List, Optional
+from typing import IO, Any, AsyncIterator, Dict, List, Optional, Set
 
 import anyio
 import anyio.to_thread
@@ -57,24 +58,66 @@ def allowed_commands() -> List[str]:
     return [name.strip() for name in value.split(",") if name.strip()]
 
 
+def _mount_points() -> Set[str]:
+    with open("/proc/self/mountinfo") as mounts:  # pragma: allowlist secret
+        # Spaces and the like are written as \040.
+        return {
+            re.sub(r"\\(\d{3})", lambda code: chr(int(code[1], 8)), line.split()[4])
+            for line in mounts
+        }
+
+
+def _changeable_path() -> Optional[str]:
+    """A path that a server could chmod, or None.
+
+    The sandbox cannot stop chmod on what this user owns. So this user may own nothing on a
+    writable mount, except the contents of the directory for temporary files.
+    """
+    scratch, user = os.path.realpath(tempfile.gettempdir()), os.geteuid()
+    mounts = _mount_points()
+    for mount in mounts:
+        if f"{mount}/".startswith(("/proc/", "/sys/")) or not os.access(mount, os.F_OK):
+            continue
+        if os.statvfs(mount).f_flag & os.ST_RDONLY:
+            continue
+        pending = [mount]
+        while pending:
+            path = pending.pop()
+            try:
+                status = os.stat(path, follow_symlinks=False)
+                # Devices this user owns are terminals.
+                if status.st_uid == user and not stat.S_ISCHR(status.st_mode):
+                    return path
+                if path == scratch or not stat.S_ISDIR(status.st_mode):
+                    continue
+                with os.scandir(path) as entries:
+                    pending += [
+                        entry.path
+                        for entry in entries
+                        if not entry.is_symlink() and entry.path not in mounts
+                    ]
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                if os.access(path, os.X_OK):
+                    return path  # A server could reach what cannot be listed here.
+    return None
+
+
 def unavailable_reason() -> Optional[str]:
     """Why no MCP server may be started here, whatever the request."""
     if reason := mcp_sandbox.unsupported_reason():
         return reason
-    # The sandbox cannot stop chmod on files this user owns, unless they are read-only.
-    env_file = Path(os.getenv("ENV_FILE_PATH", ".env")).resolve()
-    config = Path("config").resolve()
-    for path in (Path(mcp_sandbox.__file__), config, *config.glob("*"), env_file.parent, env_file):
-        if (
-            path.exists()
-            and path.stat().st_uid == os.geteuid()
-            and not os.statvfs(path).f_flag & os.ST_RDONLY
-        ):
-            return (
-                f"MCP preview is refused because an MCP server could change the permissions "
-                f"of {path}. Mount it read-only, or make it belong to another user."
-            )
-    return None
+    try:
+        path = _changeable_path()
+    except OSError as error:
+        return f"MCP preview is refused because the file permissions could not be checked: {error}"
+    if path is None:
+        return None
+    return (
+        f"MCP preview is refused because an MCP server could change the permissions of {path}. "
+        "Make it belong to another user, mount it read-only, or remove it if it is not needed."
+    )
 
 
 def check_request(command: str, args: List[str], env_vars: Dict[str, str]) -> None:
@@ -302,7 +345,7 @@ async def preview_mcp_server(
     request that ``check_request`` refuses.
     """
     global _running
-    if reason := unavailable_reason():
+    if reason := await anyio.to_thread.run_sync(unavailable_reason):
         raise PreviewUnavailable(reason)
     check_request(command, args, env_vars)
     executable = shutil.which(command, path=_PATH)

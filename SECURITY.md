@@ -230,11 +230,18 @@ OpenSRE agents execute commands against your infrastructure (kubectl, AWS CLI, e
 | Command | A bare name from `MCP_PREVIEW_ALLOWED_COMMANDS` (default `npx,uvx`), looked up in the system directories. No shell |  <!-- pragma: allowlist secret -->
 | Environment | `PATH`, `HOME`, `TMPDIR`, `LANG` and the variables in the request. Nothing from config-service |
 | Reading and writing files | Landlock: read system directories (`/usr`, `/etc`, `/lib`, ...) and a few machine-wide `/proc` files, write one temporary directory that is deleted afterwards. The contents of `/repo/.env`, `/app` and Kubernetes service account tokens cannot be read or changed |
-| Permissions and times of files | Landlock does not cover `chmod` and `utime`, so file ownership does. In the image, root owns `/app`. Docker Compose mounts the repo and `config_service/config` read-only while preview is on. If a config file, the env file or the sandbox script could still be changed this way, preview answers 501 and names the file. What remains are files the service user owns elsewhere, in practice the temporary directory of another running preview, whose random name a server cannot list |
+| Permissions, owners and times of files | Landlock does not cover `chmod`, `chown` and `utime`, so file ownership does: only the owner of a file can use them. The service user (`appuser`) owns nothing in the image, not even its home directory, where the PostgreSQL client looks for certificates. Docker Compose mounts the repo and `config_service/config` read-only while preview is on. Before each preview, config-service checks every writable mount. If the service user owns anything there, outside the directory for temporary files, preview answers 501 and names the path |
 | Other processes | Landlock signal scope and a seccomp filter: no signals to config-service, to other previews or to the process that enforces the limits, and no change to their limits or priority. Their environment and arguments cannot be read |
 | Shared memory, semaphores, message queues, kernel keyrings | Refused by the seccomp filter (System V, POSIX queues, `keyctl`), because they would stay after the server is killed. POSIX shared memory is a file in `/dev/shm`, which Landlock refuses |
 | Limits | 30 seconds to list the tools, 1 MB of output, 60 seconds of CPU per process, 256 MB per file, 2 previews at a time. Then every process the server started is killed, also one that detached itself |
 | Number of processes | Docker Compose: 512, shared with config-service (`pids_limit`). Kubernetes: a pod cannot set this, so set `podPidsLimit` in the kubelet configuration |
+
+What `appuser` can still write to in the image, apart from `/proc`, `/sys` and devices:
+
+| Path | Why a preview cannot misuse it |
+|---|---|
+| `/scratch` (`TMPDIR`) | Temporary files only; nothing is configured or loaded from it. Owned by root, so its permissions are fixed. Each preview can write only its own directory. `appuser` may not list `/scratch`, so a preview cannot find the directory of another one |
+| `/tmp`, `/var/tmp`, `/run/lock`, `/dev/shm`, `/dev/mqueue` | Writable for every user, owned by root and empty; config-service does not use them. Landlock refuses writing to them, the seccomp filter refuses message queues, and only root can change their permissions |
 
 It needs **Linux 6.12 or later with Landlock enabled** (Landlock ABI 6), on x86-64 or arm64. On older kernels a server could stop the process that enforces the limits and keep running. There, nothing is started: preview answers 501 and names the kernel it needs and the one it found.
 

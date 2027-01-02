@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from src import mcp_preview, mcp_sandbox
@@ -286,23 +287,76 @@ def test_old_kernels_are_refused_with_the_version_needed(ctx, monkeypatch, not_s
     assert f"Landlock ABI {abi}." in response.json()["detail"]
 
 
-def test_refused_when_a_server_could_chmod_files_that_matter(ctx, monkeypatch, not_started, tmp_path):  # noqa: F811
-    monkeypatch.setenv("MCP_PREVIEW_ENABLED", "on")
+@pytest.fixture()
+def files(monkeypatch, tmp_path):
+    """tmp_path as the only mount, where files named mine* belong to this user."""
+    real_stat, user = os.stat, os.geteuid()
+
+    def fake_stat(path, **kwargs):
+        status = real_stat(path, **kwargs)
+        if not str(path).startswith(str(tmp_path)):
+            return status
+        owner = user if Path(path).name.startswith("mine") else user + 1
+        return SimpleNamespace(st_mode=status.st_mode, st_uid=owner)
+
     monkeypatch.setattr(mcp_sandbox, "unsupported_reason", lambda: None)
-    monkeypatch.setenv("ENV_FILE_PATH", str(tmp_path / ".env"))
-    monkeypatch.chdir(tmp_path)
-    # Stands in for the image, where root owns the code.
-    monkeypatch.setattr(mcp_sandbox, "__file__", "/etc/passwd")
-    if os.geteuid() == 0:
-        pytest.skip("root owns everything")
+    monkeypatch.setattr(mcp_preview, "_mount_points", lambda: {str(tmp_path)})
+    monkeypatch.setattr(mcp_preview.os, "stat", fake_stat)
+    (tmp_path / "scratch").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "scratch"))
+    return tmp_path
+
+
+def test_preview_is_refused_if_a_server_could_chmod_a_file(ctx, monkeypatch, files, not_started):  # noqa: F811
+    monkeypatch.setenv("MCP_PREVIEW_ENABLED", "on")
+    (files / "home/certificates").mkdir(parents=True)  # pragma: allowlist secret
+    assert mcp_preview.unavailable_reason() is None
+    (files / "home/certificates/mine.crt").touch()
     response = ctx.post(URL, json=body("npx"), headers=bearer(SUPER))
     assert response.status_code == 501
-    assert str(tmp_path) in response.json()["detail"]
-    assert "read-only" in response.json()["detail"]
+    assert f"{files}/home/certificates/mine.crt." in response.json()["detail"]
 
-    read_only = os.statvfs_result((0,) * 8 + (os.ST_RDONLY, 255))
-    monkeypatch.setattr(os, "statvfs", lambda path: read_only)
+
+def test_only_the_contents_of_the_scratch_directory_may_belong_to_the_service(files, monkeypatch):
+    (files / "scratch/mine").touch()
     assert mcp_preview.unavailable_reason() is None
+    (files / "scratch/mine").unlink()
+    (files / "mine-scratch").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(files / "mine-scratch"))
+    assert "mine-scratch" in mcp_preview.unavailable_reason()
+
+
+def test_read_only_mounts_are_safe_but_not_a_writable_one_inside(files, monkeypatch):
+    (files / "repo/data").mkdir(parents=True)  # pragma: allowlist secret
+    (files / "repo/mine").touch()
+    (files / "repo/data/mine").touch()
+    flags = {str(files / "repo"): os.ST_RDONLY}
+    monkeypatch.setattr(os, "statvfs", lambda path: SimpleNamespace(f_flag=flags.get(path, 0)))
+    mounts = {str(files), str(files / "repo")}
+    monkeypatch.setattr(mcp_preview, "_mount_points", lambda: mounts)
+    assert mcp_preview.unavailable_reason() is None
+    mounts.add(str(files / "repo/data"))
+    assert "repo/data/mine" in mcp_preview.unavailable_reason()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list everything")
+def test_a_directory_that_cannot_be_listed_is_refused_if_it_can_be_entered(files):
+    (files / "closed").mkdir(mode=0)
+    assert mcp_preview.unavailable_reason() is None
+    (files / "closed").chmod(0o111)
+    assert "closed" in mcp_preview.unavailable_reason()
+
+
+def test_preview_is_refused_if_permissions_cannot_be_checked(files, monkeypatch):
+    def fail():
+        raise OSError("no such file")
+
+    monkeypatch.setattr(mcp_preview, "_mount_points", fail)
+    assert "could not be checked: no such file" in mcp_preview.unavailable_reason()
+
+
+def test_mount_points_are_read_from_the_kernel():
+    assert {"/", "/proc"} <= mcp_preview._mount_points()
 
 
 # Kernel objects that stay when their creator is gone, and could fill up or be shared.
