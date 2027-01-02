@@ -23,7 +23,13 @@ from ...db.models import (
 )
 from ...db.session import get_db
 from ...services.config_service_rds import ConfigServiceRDS
-from ..auth import TeamPrincipal, authenticate_team_request, require_team_auth
+from ..auth import (
+    AdminPrincipal,  # pragma: allowlist secret
+    TeamPrincipal,
+    authenticate_team_request,
+    require_admin_on_team_route,  # pragma: allowlist secret
+    require_team_auth,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -1934,64 +1940,54 @@ def _check_for_warnings(
 @router.post("/mcp-servers/preview", response_model=MCPPreviewResponse)
 async def preview_mcp_server(
     body: MCPPreviewRequest,
-    db: Session = Depends(get_db),
-    team: TeamPrincipal = Depends(require_team_auth),
+    admin: AdminPrincipal = Depends(require_admin_on_team_route),  # pragma: allowlist secret
 ):
     """
-    Preview an MCP server before adding it.
+    Start an MCP server once and list its tools. Saves nothing.
 
-    This endpoint:
-    1. Validates the MCP configuration
-    2. Temporarily connects to the MCP server
-    3. Discovers available tools
-    4. Returns tool list to the user
-
-    This gives users immediate feedback about what tools they'll get
-    before committing to adding the MCP server.
-
-    NOTE: This does NOT save the MCP to the database.
-    That happens when user adds the MCP via the config update endpoint.
+    Refuses team logins and is disabled unless MCP_PREVIEW_ENABLED is set, because it
+    runs the caller's command on this host (see src/mcp_preview.py).
     """
-    import structlog
+    from src import mcp_preview
 
-    logger = structlog.get_logger()
+    if not mcp_preview.preview_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "MCP preview is disabled. To enable it, set MCP_PREVIEW_ENABLED=true "  # pragma: allowlist secret
+                "on config-service (Helm: services.configService.mcpPreview.enabled) "
+                "and restart it."
+            ),
+        )
 
     logger.info(
         "mcp_preview_requested",
-        team_id=team.team_node_id,
-        org_id=team.org_id,
-        user=team.subject,
+        org_id=admin.org_id,  # pragma: allowlist secret
+        user=admin.subject,  # pragma: allowlist secret
         mcp_name=body.name,
         command=body.command,
     )
 
-    # Use standalone MCP preview (no agent dependencies)
-    from src.mcp_preview import preview_mcp_server
-
-    # Connect and discover tools
-    result = await preview_mcp_server(
-        command=body.command, args=body.args, env_vars=body.env_vars, timeout=15
-    )
+    try:
+        result = await mcp_preview.preview_mcp_server(
+            command=body.command, args=body.args, env_vars=body.env_vars
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
 
     if not result["success"]:
-        return MCPPreviewResponse(
-            success=False,
-            error=result.get("error", "Unknown error"),
-            error_details=result.get("error_details", ""),
-        )
+        return MCPPreviewResponse(**result)
 
-    # Categorize and format tools
-    tools = []
-    for tool_data in result["tools"]:
-        tools.append(
-            MCPToolInfo(
-                name=tool_data["name"],
-                display_name=tool_data["display_name"],
-                description=tool_data["description"][:200],  # Limit length
-                category=_categorize_tool(tool_data["name"]),
-                input_schema=tool_data.get("input_schema"),
-            )
+    tools = [
+        MCPToolInfo(  # pragma: allowlist secret
+            name=tool.name,
+            display_name=tool.name,
+            description=(tool.description or "")[:200],
+            category=_categorize_tool(tool.name),
+            input_schema=tool.inputSchema,
         )
+        for tool in result["tools"]
+    ]
 
     # Check for warnings
     mcp_config = {"command": body.command, "args": body.args, "env": body.env_vars}

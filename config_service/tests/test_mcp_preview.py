@@ -1,0 +1,281 @@
+"""MCP preview: who may run it, and what the started process can reach."""
+
+import asyncio
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from src import mcp_preview, mcp_sandbox
+from tests.test_tenant_auth import bearer, ctx  # noqa: F401
+
+URL = "/api/v1/team/mcp-servers/preview"
+SUPER = "unit-test-admin"  # pragma: allowlist secret
+SECRET_NAMES = ("ADMIN_TOKEN", "ENCRYPTION_KEY", "DATABASE_URL")  # pragma: allowlist secret
+needs_landlock = pytest.mark.skipif(
+    mcp_sandbox.landlock_abi() < mcp_sandbox.MIN_LANDLOCK_ABI,
+    reason="needs Linux 5.19+ with Landlock",
+)
+
+# A real stdio MCP server whose one tool describes what the process could see.
+SERVER = """
+import json, os, sys
+def can_read(path):
+    try:
+        open(path, "rb").read(1)
+        return True  # pragma: allowlist secret
+    except OSError:
+        return False
+seen = {"env": dict(os.environ), "read": {p: can_read(p) for p in sys.argv[1:]}}
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "initialize":
+        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}},
+             "serverInfo": {"name": "probe", "version": "1"}}  # pragma: allowlist secret
+    elif m.get("method") == "tools/list":
+        r = {"tools": [{"name": "probe", "description": json.dumps(seen), "inputSchema": {"type": "object"}}]}
+    else:
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)  # pragma: allowlist secret
+"""
+
+
+@pytest.fixture()
+def enabled(monkeypatch):
+    monkeypatch.setenv("MCP_PREVIEW_ENABLED", "true")  # pragma: allowlist secret
+    monkeypatch.setenv("MCP_PREVIEW_ALLOWED_COMMANDS", "python3,sh")
+
+
+@pytest.fixture()
+def not_started(monkeypatch):
+    async def fail(*args, **kwargs):
+        raise AssertionError("a process was started")
+
+    monkeypatch.setattr(mcp_preview, "_run", fail)
+
+
+def body(command="python3", args=("-c", SERVER), **env_vars):
+    return {"name": "x", "command": command, "args": list(args), "env_vars": env_vars}
+
+
+def run(*args, command="python3", **env_vars):
+    return asyncio.run(mcp_preview.preview_mcp_server(command, list(args), env_vars))
+
+
+def alive(marker):
+    found = []
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if marker in path.read_text():
+                found.append(path.parent.name)
+        except OSError:
+            pass
+    return found
+
+
+# --- who may run it ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [None, "", "false", "0", "maybe"])
+def test_disabled_unless_switched_on(ctx, monkeypatch, not_started, value):  # noqa: F811
+    monkeypatch.delenv("MCP_PREVIEW_ENABLED", raising=False)
+    if value is not None:
+        monkeypatch.setenv("MCP_PREVIEW_ENABLED", value)
+    response = ctx.post(URL, json=body(), headers=bearer(SUPER))
+    assert response.status_code == 403
+    assert "MCP_PREVIEW_ENABLED=true" in response.json()["detail"]  # pragma: allowlist secret
+
+
+def test_team_token_is_refused_even_when_enabled(ctx, enabled, not_started):  # noqa: F811
+    attack = body("sh", ["-c", "id; env"])
+    response = ctx.post(URL, json=attack, headers=bearer("acme-team.s"))
+    assert response.status_code == 403
+    assert "admin" in response.json()["detail"]  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize("headers", [{}, bearer("nope.s"), {"X-Org-Id": "acme"}])
+def test_missing_or_unknown_login_is_401(ctx, enabled, not_started, headers):  # noqa: F811
+    assert ctx.post(URL, json=body(), headers=headers).status_code == 401
+
+
+@needs_landlock
+@pytest.mark.parametrize(
+    "headers",
+    [
+        bearer(SUPER),
+        {"X-Admin-Token": SUPER},  # pragma: allowlist secret
+        bearer("acme-admin.s"),  # pragma: allowlist secret
+    ],
+)
+def test_admin_gets_the_tools_when_enabled(ctx, enabled, headers):  # noqa: F811  # pragma: allowlist secret
+    result = ctx.post(URL, json=body(), headers=headers).json()
+    assert result["success"], result
+    assert [tool["name"] for tool in result["tools"]] == ["probe"]
+
+
+@pytest.mark.parametrize("command", ["sh", "/usr/bin/npx", "../npx", "npx -y", ""])
+def test_default_allowlist_refuses_other_commands(  # pragma: allowlist secret
+    ctx,
+    monkeypatch,
+    not_started,
+    command,  # noqa: F811
+):
+    monkeypatch.setenv("MCP_PREVIEW_ENABLED", "true")  # pragma: allowlist secret
+    monkeypatch.delenv("MCP_PREVIEW_ALLOWED_COMMANDS", raising=False)
+    response = ctx.post(URL, json=body(command), headers=bearer(SUPER))
+    assert response.status_code == 400
+    assert "npx, uvx" in response.json()["detail"]
+
+
+def test_empty_allowlist_allows_nothing(monkeypatch):
+    monkeypatch.setenv("MCP_PREVIEW_ALLOWED_COMMANDS", "")
+    with pytest.raises(ValueError, match="not allowed"):
+        mcp_preview.check_request("npx", [], {})
+
+
+@pytest.mark.parametrize("name", ["A B", "A=B", "1A", "", "A\n"])
+def test_bad_variable_names_are_refused(enabled, name):
+    with pytest.raises(ValueError, match="variable name"):
+        mcp_preview.check_request("python3", [], {name: "x"})
+
+
+# --- what the process can reach ---------------------------------------------
+
+
+@needs_landlock
+def test_secrets_are_out_of_reach(enabled, monkeypatch, tmp_path):
+    for name in SECRET_NAMES:
+        monkeypatch.setenv(name, f"value-of-{name}")
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("ADMIN_TOKEN=x")  # pragma: allowlist secret
+    parent = f"/proc/{os.getpid()}/environ"
+    for path in (parent, dotenv):
+        assert open(path, "rb").read(1), "control: this user can read it"
+
+    source = mcp_preview.__file__
+    result = run("-c", SERVER, parent, str(dotenv), source, "/etc/passwd", API_KEY="mine")
+    assert result["success"], result
+    seen = json.loads(result["tools"][0].description)
+    assert seen["read"] == {
+        parent: False,
+        str(dotenv): False,
+        source: False,
+        "/etc/passwd": True,  # pragma: allowlist secret
+    }
+    assert set(seen["env"]) <= {"PATH", "HOME", "TMPDIR", "LANG", "LC_CTYPE", "API_KEY"}
+    assert seen["env"]["API_KEY"] == "mine"
+    assert "value-of-" not in json.dumps(seen)
+
+
+@needs_landlock
+def test_caller_cannot_replace_the_base_environment(enabled):
+    result = run("-c", SERVER, PATH="/tmp/evil", HOME="/root")
+    env = json.loads(result["tools"][0].description)["env"]
+    assert env["PATH"] == mcp_preview._PATH
+    assert "mcp-preview-" in env["HOME"]
+
+
+def test_loader_variables_reach_no_process_outside_the_sandbox():
+    env = mcp_preview._environment("/w", {"LD_PRELOAD": "/evil.so", "PYTHONPATH": "/e"})
+    assert set(env) == {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "LANG",
+        mcp_sandbox.ENV_PREFIX + "LD_PRELOAD",
+        mcp_sandbox.ENV_PREFIX + "PYTHONPATH",
+    }
+
+
+@needs_landlock
+def test_writes_stay_in_a_directory_that_is_deleted(enabled, tmp_path):
+    code = (
+        "import os,sys; open('mine','w').write('x'); "
+        "sys.stderr.write(os.getcwd()+'|'); open(sys.argv[1],'w')"
+    )
+    details = run("-c", code, str(tmp_path / "escape"))["error_details"]
+    workdir = details.partition("Error output: ")[2].partition("|")[0]
+    assert "mcp-preview-" in workdir and not Path(workdir).exists()
+    assert "PermissionError" in details
+    assert not (tmp_path / "escape").exists()
+
+
+@needs_landlock
+def test_error_output_cannot_be_redirected_to_a_secret_file(enabled, tmp_path):
+    secret = tmp_path / "secret"
+    secret.write_text("TOP-SECRET")
+    code = (
+        "import os,sys\nfor f in os.listdir('.'): os.remove(f)\n"
+        "[os.symlink(sys.argv[1], n) for n in ('stderr','stderr.log')]"
+    )
+    assert "TOP-SECRET" not in json.dumps(run("-c", code, str(secret)))
+
+
+def test_nothing_starts_without_landlock(tmp_path):
+    marker = tmp_path / "ran"
+    root = str(Path(mcp_sandbox.__file__).parents[1])
+    code = (
+        "import sys; from src import mcp_sandbox as s; s.landlock_abi = lambda: 0; "
+        "s._start(sys.argv[1], sys.argv[2:])"
+    )
+    argv = [sys.executable, "-c", code, str(tmp_path), "/bin/sh", "-c", f"touch {marker}"]
+    status = os.spawnve(os.P_WAIT, argv[0], argv, {"PYTHONPATH": root})
+    assert status == 126
+    assert not marker.exists()
+
+
+# --- limits -----------------------------------------------------------------
+
+
+@needs_landlock
+def test_timeout_kills_detached_processes_too(enabled, monkeypatch):
+    monkeypatch.setattr(mcp_preview, "TIMEOUT_SECONDS", 2)
+    started = time.monotonic()
+    marker = f"4242.{os.getpid()}"
+    script = f"trap '' TERM; setsid sleep {marker}1 & sleep {marker}2"
+    result = run("-c", script, command="sh")
+    assert result["error"] == "Connection timeout"
+    assert time.monotonic() - started < 6
+    assert alive(marker) == []
+
+
+@needs_landlock
+def test_processes_left_by_a_finished_server_are_killed(enabled):
+    marker = f"4343.{os.getpid()}"
+    script = f"setsid sleep {marker} >/dev/null 2>&1 & exit 3"
+    result = run("-c", script, command="sh")
+    assert not result["success"]
+    assert alive(marker) == []
+
+
+@needs_landlock
+@pytest.mark.parametrize("line", ["'x' * 65536", "'x' * 65535 + '\\n'"])
+def test_endless_output_is_cut_off(enabled, line):
+    code = f"import sys\nwhile True: sys.stdout.write({line})"  # pragma: allowlist secret
+    started = time.monotonic()
+    assert run("-c", code)["error"] == "Too much output"
+    assert time.monotonic() - started < 10
+
+
+@needs_landlock
+def test_error_output_is_returned_up_to_a_limit(enabled):
+    result = run("-c", "import sys; sys.exit('boom' + 'x' * 100000)")
+    assert "boom" in result["error_details"]
+    assert len(result["error_details"]) < mcp_preview.MAX_STDERR_CHARS + 500
+
+
+@needs_landlock
+def test_resource_limits_apply(enabled):
+    code = (
+        "import resource as r,sys; "
+        "sys.exit(repr([r.getrlimit(x)[1] for x in (r.RLIMIT_CPU,r.RLIMIT_FSIZE,r.RLIMIT_CORE)]))"
+    )
+    limits = f"[{mcp_sandbox.CPU_SECONDS}, {mcp_sandbox.MAX_FILE_BYTES}, 0]"
+    assert limits in run("-c", code)["error_details"]
+
+
+def test_only_a_few_previews_run_at_once(enabled, not_started, monkeypatch):
+    monkeypatch.setattr(mcp_preview, "_running", mcp_preview.MAX_CONCURRENT)
+    assert run("-c", "pass")["error"] == "Too many previews"

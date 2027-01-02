@@ -1,91 +1,219 @@
-"""
-Standalone MCP Preview - no agent dependencies
+"""Start an MCP server once, in a sandbox, and list its tools.
+
+The command comes from the request, so this is remote code execution by design. It is
+off unless MCP_PREVIEW_ENABLED is set, the route refuses team logins, and the process
+gets neither this service's environment nor its files (see mcp_sandbox.py).
 """
 
-import asyncio
+import os
+import re
+import shutil
+import sys
+import tempfile
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import IO, Any, AsyncIterator, Dict, List
 
+import anyio
+import anyio.to_thread
 import structlog
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from anyio.abc import Process
+from mcp import ClientSession
+from mcp.shared.message import SessionMessage
+from mcp.types import JSONRPCMessage
 
-logger = structlog.get_logger()
+from src import mcp_sandbox
+
+logger = structlog.get_logger(__name__)
+
+# A cold `npx -y` or `uvx` downloads its package first; nothing is cached between runs.
+TIMEOUT_SECONDS = 30
+MAX_OUTPUT_BYTES = 1024 * 1024
+MAX_STDERR_CHARS = 2000
+MAX_CONCURRENT = 2
+_STOP_SECONDS = 5
+
+DEFAULT_ALLOWED_COMMANDS = "npx,uvx"  # pragma: allowlist secret
+_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"  # pragma: allowlist secret
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+_running = 0
+
+
+def preview_enabled() -> bool:
+    value = os.getenv("MCP_PREVIEW_ENABLED", "")
+    return value.strip().lower() in ("1", "true", "yes", "on")  # pragma: allowlist secret
+
+
+def allowed_commands() -> List[str]:
+    value = os.getenv("MCP_PREVIEW_ALLOWED_COMMANDS", DEFAULT_ALLOWED_COMMANDS)  # pragma: allowlist secret
+    return [name.strip() for name in value.split(",") if name.strip()]
+
+
+def check_request(command: str, args: List[str], env_vars: Dict[str, str]) -> None:
+    """Raise ValueError, with a message for the caller, if this must not be started."""
+    allowed = allowed_commands()
+    if "/" in command or command not in allowed:
+        raise ValueError(
+            f"Command '{command}' is not allowed for MCP preview. Allowed: "
+            f"{', '.join(allowed) or 'none'}. An operator can change this with "
+            "MCP_PREVIEW_ALLOWED_COMMANDS on config-service."
+        )
+    for name in env_vars:
+        if not _ENV_NAME.fullmatch(name):
+            raise ValueError(f"Invalid environment variable name: {name!r}")
+    if any("\0" in text for text in (*args, *env_vars.values())):
+        raise ValueError("Arguments and environment variables cannot contain NUL")
+
+
+def _environment(workdir: str, env_vars: Dict[str, str]) -> Dict[str, str]:
+    """Everything the server sees. Nothing is copied from this process."""
+    return {
+        "PATH": _PATH,
+        "HOME": workdir,
+        "TMPDIR": workdir,
+        "LANG": "C.UTF-8",
+        **{mcp_sandbox.ENV_PREFIX + name: value for name, value in env_vars.items()},
+    }
+
+
+def _failure(error: str, details: str) -> Dict[str, Any]:
+    return {"success": False, "error": error, "error_details": details}
 
 
 @asynccontextmanager
-async def get_mcp_client(command: str, args: List[str], env: Dict[str, str]):
-    """
-    Connect to an MCP server via stdio and return a client session.
-    """
-    server_params = StdioServerParameters(command=command, args=args, env=env or None)
+async def _sandboxed_process(
+    argv: List[str], env: Dict[str, str], workdir: str, stderr: IO[bytes]
+) -> AsyncIterator[Process]:
+    process = await anyio.open_process(
+        [sys.executable, "-I", mcp_sandbox.__file__, workdir, *argv],
+        env=env,
+        cwd=workdir,
+        stderr=stderr,
+        start_new_session=True,  # pragma: allowlist secret
+    )
+    try:
+        yield process
+    finally:
+        with anyio.CancelScope(shield=True):  # pragma: allowlist secret
+            try:
+                process.terminate()
+            except ProcessLookupError:
+                pass
+            with anyio.move_on_after(_STOP_SECONDS) as stopping:
+                await process.wait()
+            if stopping.cancelled_caught:
+                process.kill()
+                logger.error("mcp_preview_supervisor_killed", pid=process.pid)
+            await process.aclose()
 
-    async with stdio_client(server_params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            yield session
+
+async def _list_tools(process: Process) -> Dict[str, Any]:
+    """Speak MCP over the process's pipes. Output beyond the limit ends the session."""
+    assert process.stdin and process.stdout
+    to_session, from_server = anyio.create_memory_object_stream(0)
+    to_server, from_session = anyio.create_memory_object_stream(0)
+    result: Dict[str, Any] = {}
+    too_much_output = False
+
+    async def read() -> None:
+        nonlocal too_much_output  # pragma: allowlist secret
+        received, buffer = 0, b""
+        async with to_session:
+            async for chunk in process.stdout:
+                received += len(chunk)
+                if received > MAX_OUTPUT_BYTES:
+                    too_much_output = True  # pragma: allowlist secret
+                    return
+                *lines, buffer = (buffer + chunk).split(b"\n")
+                for line in lines:
+                    try:
+                        message = JSONRPCMessage.model_validate_json(line)
+                    except ValueError:
+                        continue  # Some servers print a banner first.
+                    await to_session.send(SessionMessage(message))
+
+    async def write() -> None:
+        async with from_session:
+            async for item in from_session:
+                data = item.message.model_dump_json(by_alias=True, exclude_none=True)  # pragma: allowlist secret
+                try:
+                    await process.stdin.send(data.encode() + b"\n")
+                except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+                    return
+
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(read)
+        tasks.start_soon(write)
+        async with ClientSession(from_server, to_server) as session:
+            try:
+                await session.initialize()
+                listed = await session.list_tools()
+                result = {"success": True, "tools": listed.tools}  # pragma: allowlist secret
+            except Exception as error:
+                result = _failure("MCP server did not answer correctly", str(error))
+        tasks.cancel_scope.cancel()
+
+    if too_much_output:
+        return _failure(
+            "Too much output",
+            f"The MCP server wrote more than {MAX_OUTPUT_BYTES} bytes and was stopped.",
+        )
+    return result
+
+
+async def _run(executable: str, args: List[str], env_vars: Dict[str, str]) -> Dict[str, Any]:
+    temporary = tempfile.TemporaryDirectory(prefix="mcp-preview-", ignore_cleanup_errors=True)  # pragma: allowlist secret
+    workdir = str(Path(temporary.name).resolve())
+    try:
+        # Unnamed: by name, the server could replace it with a link to a secret file.
+        with tempfile.TemporaryFile() as stderr:
+            result = _failure(
+                "Connection timeout",
+                f"The MCP server did not list its tools within {TIMEOUT_SECONDS} seconds.",
+            )
+            with anyio.move_on_after(TIMEOUT_SECONDS):
+                async with _sandboxed_process(
+                    [executable, *args], _environment(workdir, env_vars), workdir, stderr
+                ) as process:
+                    result = await _list_tools(process)
+            if not result["success"]:
+                stderr.seek(0)
+                output = stderr.read(MAX_STDERR_CHARS).decode(errors="replace").strip()
+                if output:
+                    result["error_details"] += f"\nError output: {output}"
+            return result
+    finally:
+        with anyio.CancelScope(shield=True):  # pragma: allowlist secret
+            await anyio.to_thread.run_sync(temporary.cleanup)
 
 
 async def preview_mcp_server(
-    command: str, args: List[str], env_vars: Dict[str, str], timeout: int = 10
+    command: str, args: List[str], env_vars: Dict[str, str]
 ) -> Dict[str, Any]:
-    """
-    Preview an MCP server by connecting temporarily and discovering tools.
+    """Return ``{"success", "tools"}`` or ``{"success", "error", "error_details"}``.
 
-    Returns:
-        dict with keys: success, tools, error, error_details
+    Raises ValueError for a request that ``check_request`` refuses.
     """
+    global _running
+    check_request(command, args, env_vars)
+    executable = shutil.which(command, path=_PATH)
+    if executable is None:
+        return _failure("Command not found", f"'{command}' is not installed in config-service.")
+    if _running >= MAX_CONCURRENT:
+        return _failure("Too many previews", "Other previews are still running. Try again shortly.")
+
+    _running += 1
     try:
-        async with asyncio.timeout(timeout):
-            async with get_mcp_client(command, args, env_vars) as session:
-                # List available tools
-                tools_result = await session.list_tools()
+        result = await _run(executable, args, env_vars)
+    except OSError as error:
+        result = _failure("Could not start the MCP server", str(error))
+    finally:
+        _running -= 1
 
-                tools = []
-                for tool in tools_result.tools:
-                    tools.append(
-                        {
-                            "name": tool.name,
-                            "display_name": tool.name,  # Can add prefix later if needed
-                            "description": tool.description or "",
-                            "input_schema": (
-                                tool.inputSchema
-                                if hasattr(tool, "inputSchema")
-                                else None
-                            ),
-                        }
-                    )
-
-                logger.info(
-                    "mcp_preview_success", command=command, tool_count=len(tools)
-                )
-
-                return {"success": True, "tools": tools, "tool_count": len(tools)}
-
-    except asyncio.TimeoutError:
-        logger.error("mcp_preview_timeout", command=command, timeout=timeout)
-        return {
-            "success": False,
-            "error": "Connection timeout",
-            "error_details": f"MCP server did not respond within {timeout} seconds. Check if the command is correct and the server starts quickly.",
-        }
-    except FileNotFoundError as e:
-        logger.error("mcp_preview_command_not_found", command=command, error=str(e))
-        return {
-            "success": False,
-            "error": "Command not found",
-            "error_details": f"The command '{command}' was not found. Make sure it's installed and in PATH.",
-        }
-    except Exception as e:
-        logger.error(
-            "mcp_preview_failed",
-            command=command,
-            error=str(e),
-            error_type=type(e).__name__,
-            exc_info=True,
-        )
-        return {
-            "success": False,
-            "error": str(e),
-            "error_details": f"Failed to connect: {type(e).__name__}: {str(e)}",
-        }
+    if not result["success"]:
+        # The details can contain the server's own output, so they stay out of the log.
+        logger.warning("mcp_preview_failed", command=command, error=result["error"])
+        return result
+    logger.info("mcp_preview_success", command=command, tools=len(result["tools"]))  # pragma: allowlist secret
+    return result

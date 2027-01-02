@@ -348,6 +348,21 @@ def require_team_or_admin(  # pragma: allowlist secret
     return team
 
 
+def require_admin_on_team_route(  # pragma: allowlist secret
+    request: Request,
+    authorization: str = Header(default=""),  # pragma: allowlist secret
+    x_admin_token: str = Header(default="", alias="X-Admin-Token"),  # pragma: allowlist secret
+) -> AdminPrincipal:  # pragma: allowlist secret
+    """Admin login on a route that team users can find: a valid team login gets 403."""  # pragma: allowlist secret
+    try:
+        return authenticate_admin_request(authorization, x_admin_token)  # pragma: allowlist secret
+    except HTTPException as exc:
+        if exc.status_code != 401 or not authorization:
+            raise
+    require_team_auth(request, authorization)
+    raise HTTPException(status_code=403, detail="Only admins can do this.")  # pragma: allowlist secret
+
+
 @dataclass(frozen=True)  # pragma: allowlist secret
 class WriteScope:
     """Organization a proposal is written to, taken from verified credentials."""
