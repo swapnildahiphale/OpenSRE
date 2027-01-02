@@ -356,6 +356,38 @@ def test_processes_that_keep_forking_are_killed(enabled, monkeypatch):
     assert alive(marker.strip()) == []
 
 
+# Sends the supervisor SIGTERM at the given step after it has started the server.
+INTERRUPTED = """
+import os, signal, sys
+from src import mcp_sandbox as s
+step, supervisor, steps = int(sys.argv.pop(1)), os.getpid(), 0
+def trace(frame, event, _):
+    global steps
+    if frame.f_code.co_name not in ("main", "_kill_all") or os.getpid() != supervisor:
+        return None
+    if event == "line" and (steps or "server" in frame.f_locals):  # pragma: allowlist secret
+        steps += 1
+        if steps == step:
+            os.kill(supervisor, signal.SIGTERM)
+    return trace
+sys.settrace(trace)
+s.main()
+"""  # pragma: allowlist secret
+
+
+@needs_landlock
+@pytest.mark.parametrize("step", range(1, 16))
+def test_a_signal_during_the_cleanup_does_not_stop_it(tmp_path, step):
+    marker = f"4646.{os.getpid()}"
+    server = ["/bin/sh", "-c", f"setsid sleep {marker} & exit 0"]
+    argv = [sys.executable, "-c", INTERRUPTED, str(step), str(tmp_path), *server]
+    subprocess.run(argv, env={"PYTHONPATH": ROOT, "PATH": "/usr/bin:/bin"}, timeout=10)
+    left = alive(marker)
+    for pid in left:
+        os.kill(int(pid), 9)
+    assert left == []
+
+
 # Two trees of 1200 levels, the second moved to the bottom of the first: deeper than Python
 # recurses, and with a path longer than the kernel accepts.
 DEEP_TREE = """

@@ -32,6 +32,8 @@ MAX_OPEN_FILES = 4096
 # Only matters if config-service cannot stop this process; it does so much earlier.
 MAX_SECONDS = 60
 
+_SIGNALS = (signal.SIGTERM, signal.SIGALRM, signal.SIGCHLD)
+
 # Before ABI 6 the server could signal its supervisor and outlive every limit.
 MIN_LANDLOCK_ABI = 6
 
@@ -159,8 +161,7 @@ def _limit_resources() -> None:
 def _start(workdir: str, argv: list[str]) -> None:
     """In the child: confine, then become the server. Never returns."""
     try:
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
         _limit_resources()
         confine(workdir)
         env = {k: v for k, v in os.environ.items() if not k.startswith(ENV_PREFIX)}
@@ -198,9 +199,10 @@ def main() -> None:
     _check(_libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0))
     # For _kill_all. Landlock forbids moving files between directories unless told otherwise.
     _landlock([("/", _MOVE)], _MOVE, _SCOPE_SIGNALS)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    signal.signal(signal.SIGALRM, lambda *_: sys.exit(142))
+    # Blocked and waited for, not handled: a handler could interrupt the cleanup.
+    signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
     signal.alarm(MAX_SECONDS)
+    received = signal.SIGCHLD
     try:
         server = os.fork()
         if server == 0:
@@ -208,11 +210,12 @@ def main() -> None:
         # The reader must see end-of-file as soon as the server is gone.
         os.close(0)
         os.close(1)
-        os.waitpid(server, 0)
+        while received == signal.SIGCHLD and os.waitpid(server, os.WNOHANG)[0] == 0:
+            received = signal.sigwait(_SIGNALS)
     finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         _kill_all()
+    if received != signal.SIGCHLD:
+        sys.exit(128 + received)
 
 
 if __name__ == "__main__":
