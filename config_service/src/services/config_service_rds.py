@@ -358,19 +358,18 @@ class ConfigServiceRDS:
         config.setdefault("mcp_servers", {})  # Dict format in canonical schema
         config.setdefault("tools", {})  # Team-level tool overrides
 
-        # SAFETY: Transform any malformed tools field from Dict[str, dict] to Dict[str, bool]
-        # This handles cases where old default configs polluted the tools field with metadata objects
+        # Old configs put metadata objects in the tools field. Anything else stays
+        # as it is: sre-agent rejects what it cannot read, and a setting that disappeared
+        # here would switch tools on.
         tools_field = config.get("tools", {})
         if isinstance(tools_field, dict):
             cleaned_tools = {}
             for tool_id, value in tools_field.items():
-                if isinstance(value, dict) and "enabled" in value:
-                    # Extract bool from metadata object
-                    cleaned_tools[tool_id] = value["enabled"]
-                elif isinstance(value, bool):
-                    # Already correct format
+                if isinstance(value, dict):
+                    if "enabled" in value:
+                        cleaned_tools[tool_id] = value["enabled"]
+                else:
                     cleaned_tools[tool_id] = value
-                # Skip any other malformed entries
             config["tools"] = cleaned_tools
 
         return config

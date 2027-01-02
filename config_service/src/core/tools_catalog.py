@@ -10,6 +10,7 @@ Each tool includes:
 - description: What the tool does
 - category: Tool category for organization
 - required_integrations: List of integration IDs this tool requires to function
+- enforced: Set if a tools setting can switch this tool on and off
 """
 
 from typing import Any, Dict, List
@@ -81,31 +82,41 @@ def _infer_tool_category(tool_name: str) -> str:
         return "other"
 
 
-# Static list of all built-in tools with integration dependencies
-# This mirrors the tools loaded in agent/src/ai_agent/tools/tool_loader.py
+# The tools that sre-agent enforces. Each id is the name to use in a tools setting.
+# sre-agent/tool_policy.py also accepts "*", prefixes such as "Cron*" and "mcp__<server>".
+AGENT_TOOLS = {
+    "Agent": "Start a sub-agent",
+    "AskUserQuestion": "Ask the user a question",
+    "Bash": "Run shell commands. Skills run their scripts with it",
+    "Edit": "Change files and notebooks",
+    "Glob": "Find files by name",
+    "Grep": "Search in files",
+    "Read": "Read files",
+    "SendMessage": "Continue a sub-agent that has finished",
+    "Skill": "Load a skill",
+    "TaskCreate": "Add an item to the task list",
+    "TaskGet": "Read an item of the task list",
+    "TaskList": "Read the task list",
+    "TaskUpdate": "Change an item of the task list",
+    "WebFetch": "Read a web page",
+    "WebSearch": "Search the web",
+    "Write": "Create and overwrite files",
+}
+
 BUILT_IN_TOOLS_METADATA = [
-    # Core agent tools (no integration required)
-    {
-        "id": "think",
-        "name": "Think",
-        "description": "Internal reasoning and planning tool",
-        "category": "agent",
-        "required_integrations": [],
-    },
-    {
-        "id": "llm_call",
-        "name": "LLM Call",
-        "description": "Make a call to an LLM for text generation",
-        "category": "agent",
-        "required_integrations": [],
-    },
-    {
-        "id": "web_search",
-        "name": "Web Search",
-        "description": "Search the web using Tavily API",
-        "category": "other",
-        "required_integrations": [],
-    },
+    *(
+        {
+            "id": name,
+            "name": name,
+            "description": description,
+            "category": "agent",
+            "required_integrations": [],
+            "enforced": True,  # pragma: allowlist secret
+        }
+        for name, description in AGENT_TOOLS.items()
+    ),
+    # What skills can do with each integration. These are not tools of the agent, so a
+    # tools setting that names one has no effect.
     # Kubernetes tools
     {
         "id": "get_pod_logs",
@@ -683,13 +694,6 @@ BUILT_IN_TOOLS_METADATA = [
     },
     # Coding tools (local filesystem, no integration required)
     {
-        "id": "repo_search_text",
-        "name": "Repo Search Text",
-        "description": "Search text in repository",
-        "category": "filesystem",
-        "required_integrations": [],
-    },
-    {
         "id": "python_run_tests",
         "name": "Python Run Tests",
         "description": "Run Python tests",
@@ -701,27 +705,6 @@ BUILT_IN_TOOLS_METADATA = [
         "name": "Pytest Run",
         "description": "Run pytest",
         "category": "other",
-        "required_integrations": [],
-    },
-    {
-        "id": "read_file",
-        "name": "Read File",
-        "description": "Read a file from filesystem",
-        "category": "filesystem",
-        "required_integrations": [],
-    },
-    {
-        "id": "write_file",
-        "name": "Write File",
-        "description": "Write content to a file",
-        "category": "filesystem",
-        "required_integrations": [],
-    },
-    {
-        "id": "list_directory",
-        "name": "List Directory",
-        "description": "List contents of a directory",
-        "category": "filesystem",
         "required_integrations": [],
     },
     {
@@ -764,20 +747,6 @@ BUILT_IN_TOOLS_METADATA = [
         "name": "NPM Run",
         "description": "Run npm scripts",
         "category": "other",
-        "required_integrations": [],
-    },
-    {
-        "id": "bash_run",
-        "name": "Bash Run",
-        "description": "Execute bash commands",
-        "category": "other",
-        "required_integrations": [],
-    },
-    {
-        "id": "edit_file",
-        "name": "Edit File",
-        "description": "Edit a file in the filesystem",
-        "category": "filesystem",
         "required_integrations": [],
     },
     # Browser tools (no integration required)

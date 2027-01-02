@@ -85,6 +85,8 @@ interface ToolMetadata {
   description: string;
   category: string;
   required_integrations: string[];
+  // Whether a tools setting can switch this tool on and off
+  enforced: boolean;
 }
 
 interface EffectiveConfig {
@@ -388,7 +390,7 @@ export default function AdminConfigPage() {
       const res = await fetch(`/api/admin/orgs/${identity.org_id}/nodes/${selectedNode}/tools`);
       if (res.ok) {
         const data = await res.json();
-        const tools: Array<{name: string; description: string; source: 'built-in' | 'mcp'}> = (data.tools || []).map((tool: any) => ({
+        const tools: Array<{name: string; description: string; source: 'built-in' | 'mcp'}> = (data.tools || []).filter((tool: any) => tool.enforced || tool.source === 'mcp').map((tool: any) => ({
           name: tool.id,
           description: tool.description || '',
           source: tool.source === 'mcp' ? 'mcp' as const : 'built-in' as const,
@@ -417,7 +419,6 @@ export default function AdminConfigPage() {
   }, [effectiveConfig]);
 
   useEffect(() => {
-    // Load tool metadata (all 178 built-in tools)
     const loadToolMetadata = async () => {
       try {
         const res = await fetch('/api/v1/tools/metadata');
@@ -511,11 +512,7 @@ export default function AdminConfigPage() {
       prompt: {
         system: '',
       },
-      tools: {
-        think: true,
-        llm_call: true,
-        web_search: true,
-      },
+      tools: { '*': true }, // pragma: allowlist secret
       sub_agents: {},
       mcps: {},
       max_turns: 20,
@@ -1773,7 +1770,8 @@ export default function AdminConfigPage() {
               <div>
                 <h2 className="text-lg font-semibold text-white">Built-in Tools</h2>
                 <p className="text-sm text-stone-400 mt-1">
-                  {toolMetadata.length} tools available across all categories
+                  Tools with a switch can be turned off for the whole team. The others are
+                  functions of skills: turn the skill off instead.
                 </p>
               </div>
             </div>
@@ -1828,23 +1826,25 @@ export default function AdminConfigPage() {
                                 </div>
                                 <p className="text-sm text-stone-400 mt-1">{tool.description}</p>
                               </div>
-                              <button
-                                onClick={() => handleToggleTool(tool.id, isEnabled)}
-                                disabled={saving}
-                                className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
-                              >
-                                {isEnabled ? (
-                                  <>
-                                    <ToggleRight className="w-4 h-4 text-green-500" />
-                                    <span className="text-xs text-green-500">Enabled</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <ToggleLeft className="w-4 h-4 text-stone-500" />
-                                    <span className="text-xs text-stone-500">Disabled</span>
-                                  </>
-                                )}
-                              </button>
+                              {tool.enforced && (
+                                <button
+                                  onClick={() => handleToggleTool(tool.id, isEnabled)}
+                                  disabled={saving}
+                                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
+                                >
+                                  {isEnabled ? (
+                                    <>
+                                      <ToggleRight className="w-4 h-4 text-green-500" />
+                                      <span className="text-xs text-green-500">Enabled</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ToggleLeft className="w-4 h-4 text-stone-500" />
+                                      <span className="text-xs text-stone-500">Disabled</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
