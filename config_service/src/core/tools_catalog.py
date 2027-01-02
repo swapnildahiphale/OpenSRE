@@ -92,7 +92,6 @@ AGENT_TOOLS = {
     "Glob": "Find files by name",
     "Grep": "Search in files",
     "Read": "Read files",
-    "SendMessage": "Continue a sub-agent that has finished",
     "Skill": "Load a skill",
     "TaskCreate": "Add an item to the task list",
     "TaskGet": "Read an item of the task list",

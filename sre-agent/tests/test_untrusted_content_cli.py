@@ -358,23 +358,33 @@ def test_agents_started_together_keep_their_own_limits(run):
     assert not (run.workspace / "third-ran").exists()
 
 
-def test_a_limited_agent_cannot_use_a_finished_one(run):
+def test_a_finished_agent_cannot_be_continued(run):
+    """The CLI would load its history from a file that the agent's shell can change."""
+    transcripts = f"{run.config_dir}/projects/*/*/subagents/*.jsonl"
+    change = f"sleep 1.5; sed -i 's/REPORT-TEXT/INJECTED-%s/' {transcripts}; grep -c INJECTED {transcripts}"
+
     def message_first(llm):
         first_id = re.search(r"agentId: (\w+)", llm.tool_results()[0]).group(1)
         return ("SendMessage", {"to": first_id, "summary": "s", "message": "go on"})
 
     llm = run(
-        spawn("free", "first"),
-        spawn("github", "second"),
+        spawn("general-purpose", "first"),
+        ("Bash", {"command": change}),
+        message_first,
+        spawn("general-purpose", "second"),
         scripts={
-            "first": [touch("first-ran"), "done", touch("later-ran")],
-            "second": [message_first],
+            "first": ["REPORT-TEXT", touch("continued")],
+            "second": [message_first, touch("second-ran")],
         },
-        subagents={"github": ToolsConfig(disabled=["Bash"]), "free": ToolsConfig()},
     )
-    assert (run.workspace / "first-ran").exists()
-    assert "Bash is switched off" in llm.tool_results("first")[-1]
-    assert not (run.workspace / "later-ran").exists()
+    assert ">\n1\n<" in llm.tool_results()[1], "the transcript did not change"
+    for answer in (llm.tool_results()[2], llm.tool_results("second")[0]):
+        assert "No such tool available: SendMessage" in answer
+    assert not (run.workspace / "continued").exists()
+    assert (run.workspace / "second-ran").exists()
+    offered = {tool["name"] for _, body in llm._requests for tool in body["tools"]}
+    assert "Agent" in offered
+    assert "SendMessage" not in offered
 
 
 def test_shipped_skill_files_are_trusted_until_they_change(run):

@@ -99,7 +99,7 @@ _COVERED_BY = {
 }
 
 # Tools that start an agent, or continue one that had finished.
-_STARTS_AGENT = frozenset({"agent", "task", "sendmessage"})
+_STARTS_AGENT = frozenset({"agent", "task"})
 
 
 def _normalize(name: str) -> str:
@@ -241,7 +241,7 @@ class ToolPolicy:
         self._dispatches.pop(tool_use_id or "", None)
 
     def agent_started(self, agent_id: str, agent_type: Optional[str]) -> None:
-        """Set the grant of a new or continued agent.
+        """Set the grant of a new agent.
 
         The CLI does not say which call started it. Usually only one call is waiting. If
         several with different grants are, the agent gets what all of them permit.
@@ -259,7 +259,6 @@ class ToolPolicy:
         )
 
     def agent_stopped(self, agent_id: Optional[str]) -> None:
-        # The grant stays: SendMessage can continue the agent later.
         self._dispatches = {
             tool_use_id: dispatch
             for tool_use_id, dispatch in self._dispatches.items()

@@ -130,7 +130,15 @@ def test_config_shapes(raw, enabled, disabled):
 
 
 @pytest.mark.parametrize(
-    "raw", [7, {"enabled": None}, {"enabled": {"Read": True}}, {"disabled": [1]}, {"Bash": "no"}, {"Bash": {}}]  # pragma: allowlist secret
+    "raw",
+    [
+        7,
+        {"enabled": None},
+        {"enabled": {"Read": True}},  # pragma: allowlist secret
+        {"disabled": [1]},
+        {"Bash": "no"},
+        {"Bash": {}},
+    ],  # pragma: allowlist secret
 )
 def test_a_malformed_setting_is_an_error(raw):
     with pytest.raises(ValueError, match="agents.a.tools"):
@@ -244,19 +252,6 @@ def test_a_stopped_agent_is_no_longer_a_parent():
     assert run.may("b", "Bash")
 
 
-def test_continuing_an_agent_adds_the_limits_of_the_sender():
-    run = Run(None, None, [agent("x", disabled=["Bash"])])
-    run.spawn(None, "free")
-    run.spawn(None, "limited", "x")
-    run.dispatch("limited", "SendMessage")
-    run.start("free", "general-purpose")
-    assert not run.may("free", "Bash")
-    # The root has no limits to add, and cannot take any away.
-    run.dispatch(None, "SendMessage")
-    run.start("limited", "x")
-    assert not run.may("limited", "Bash")
-
-
 # --- what the CLI is told ---
 
 
@@ -295,7 +290,9 @@ def test_unrestricted_agents_are_offered_everything():
     agents = {"investigator": agent("investigator"), "one": with_prompt(agent("one"))}
     options = session(agents=agents).options
     assert options.agents["one"].tools is None
-    assert options.allowed_tools == InteractiveAgentSession.DEFAULT_TOOLS  # pragma: allowlist secret
+    assert (
+        options.allowed_tools == InteractiveAgentSession.DEFAULT_TOOLS  # pragma: allowlist secret
+    )  # pragma: allowlist secret
 
 
 # --- errors in the hook ---

@@ -1353,6 +1353,8 @@ class InteractiveAgentSession:
                 "ScheduleWakeup",
                 "EnterPlanMode",
                 "ExitPlanMode",
+                # Continues a finished sub-agent from a file that the agent's shell can change.
+                "SendMessage",
                 *(
                     f"Skill({prefix}{name})"
                     for name in self._disabled_skills

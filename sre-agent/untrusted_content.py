@@ -197,8 +197,6 @@ def _wrap_known_shape(tool_name: str, response, wrap: Callable[[str], str]):
         return _wrap_command(response, wrap)
     if tool_name == "WebFetch":
         return _wrap_field(response, "result", wrap)
-    if tool_name == "SendMessage":
-        return _wrap_field(response, "message", wrap)
     if tool_name in ("Glob", "Grep"):
         return _wrap_search(response, wrap)
     if isinstance(response.get("content"), list):

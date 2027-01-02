@@ -153,11 +153,6 @@ def test_a_shape_that_cannot_be_wrapped_gets_a_note(tool, response):
     ("tool", "response", "field"),
     [
         ("Grep", {"mode": "content", "filenames": [], "content": REMINDER}, "content"),
-        (
-            "SendMessage",
-            {"success": True, "message": REMINDER},  # pragma: allowlist secret
-            "message",
-        ),  # pragma: allowlist secret
         ("WebFetch", {"result": REMINDER, "code": 200}, "result"),
     ],
 )
