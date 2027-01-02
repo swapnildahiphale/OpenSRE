@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -345,6 +346,41 @@ def test_processes_that_keep_forking_are_killed(enabled, monkeypatch):
     assert run("-c", marker + code)["error"] == "Connection timeout"
     time.sleep(0.3)
     assert alive(marker.strip()) == []
+
+
+# Two trees of 1200 levels, the second moved to the bottom of the first: deeper than Python
+# recurses, and with a path longer than the kernel accepts.
+DEEP_TREE = """
+import os, sys
+top = os.getcwd()
+os.symlink("/etc", "link")
+for tree in "ab":
+    os.chdir(top)
+    for n in range(1200):
+        os.mkdir(tree); open("f", "w").close(); os.chdir(tree)
+os.rename(top + "/a", "a")
+for n in range(1200):
+    os.chdir(".."); os.chmod("b", 0)
+os.chmod(".", 0)
+sys.exit("built")
+"""
+
+
+@needs_landlock
+def test_a_deep_tree_without_permissions_is_deleted(enabled, monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    assert "built" in run("-c", DEEP_TREE)["error_details"]
+    assert list(tmp_path.iterdir()) == []
+
+
+@needs_landlock
+def test_a_failed_cleanup_is_logged_and_not_an_error(enabled, monkeypatch, tmp_path):
+    def fail(workdir):
+        raise OSError("disk trouble")
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(mcp_preview, "_delete", fail)
+    assert run("-c", SERVER)["success"]
 
 
 @needs_landlock

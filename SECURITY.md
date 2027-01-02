@@ -238,7 +238,7 @@ It needs **Linux 6.12 or later with Landlock enabled** (Landlock ABI 6), on x86-
 
 **The command allowlist is not a sandbox.** `npx` and `uvx` download and run any package, and `npx -c` runs shell code. The list keeps out tools you did not intend; Landlock and the clean environment are what protect the secrets. Adding `python3`, `node` or `sh` saves the download step for someone with an admin login, and allows servers that are already installed.  <!-- pragma: allowlist secret -->
 
-**What it does not stop:** the process has config-service's network access, so it can reach the internet, other services in the cluster and, where nothing blocks it, the cloud metadata address. Memory and total disk use are limited only by the container. Restrict egress with a NetworkPolicy, or keep preview off and add servers without it: the console saves them without a tool list.
+**What it does not stop:** the process has config-service's network access, so it can reach the internet, other services in the cluster and, where nothing blocks it, the cloud metadata address. Memory and total disk use are limited only by the container. Deleting a very large number of files can keep the request open beyond the 30 seconds. Restrict egress with a NetworkPolicy, or keep preview off and add servers without it: the console saves them without a tool list.
 
 **Docker Compose with `CONFIG_MODE` set:** console edits to integrations, prompts, skills and the model are normally written back to `.env` and `config_service/config/`. While preview is on, those mounts are read-only. The edits work until config-service restarts and are then lost; the log says `Config is read-only`.
 

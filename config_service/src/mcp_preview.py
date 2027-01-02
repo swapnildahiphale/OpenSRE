@@ -7,6 +7,7 @@ gets neither this service's environment nor its files (see mcp_sandbox.py).
 
 import os
 import re
+import secrets
 import shutil
 import sys
 import tempfile
@@ -186,9 +187,33 @@ async def _list_tools(process: Process) -> Dict[str, Any]:
     return result
 
 
+def _delete(workdir: str) -> None:
+    """Delete what a server left behind, which can be a tree of any depth.
+
+    Directories are moved up before they are emptied, so nothing recurses and no path
+    gets long. They can lack permissions, so they get them first.
+    """
+    prefix, moved = secrets.token_hex(8), 0
+    os.chmod(workdir, 0o700)
+    while entries := list(os.scandir(workdir)):
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                os.unlink(entry.path)
+                continue
+            os.chmod(entry.path, 0o700)
+            for child in list(os.scandir(entry.path)):
+                if not child.is_dir(follow_symlinks=False):
+                    os.unlink(child.path)
+                    continue
+                os.chmod(child.path, 0o700)
+                moved += 1
+                os.rename(child.path, f"{workdir}/{prefix}-{moved}")
+            os.rmdir(entry.path)
+    os.rmdir(workdir)
+
+
 async def _run(executable: str, args: List[str], env_vars: Dict[str, str]) -> Dict[str, Any]:
-    temporary = tempfile.TemporaryDirectory(prefix="mcp-preview-", ignore_cleanup_errors=True)  # pragma: allowlist secret
-    workdir = str(Path(temporary.name).resolve())
+    workdir = str(Path(tempfile.mkdtemp(prefix="mcp-preview-")).resolve())
     try:
         # Unnamed: by name, the server could replace it with a link to a secret file.
         with tempfile.TemporaryFile() as stderr:
@@ -209,7 +234,10 @@ async def _run(executable: str, args: List[str], env_vars: Dict[str, str]) -> Di
             return result
     finally:
         with anyio.CancelScope(shield=True):  # pragma: allowlist secret
-            await anyio.to_thread.run_sync(temporary.cleanup)
+            try:
+                await anyio.to_thread.run_sync(_delete, workdir)
+            except OSError as error:
+                logger.error("mcp_preview_not_deleted", path=workdir, error=str(error))
 
 
 async def preview_mcp_server(
