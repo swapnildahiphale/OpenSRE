@@ -83,6 +83,7 @@ from tool_output_sanitize import sanitize_tool_end_payload
 from tool_policy import CLI_SETTINGS, ToolPolicy
 from untrusted_content import (
     UNTRUSTED_CONTENT_POLICY,
+    escape_mentions,
     label_tool_output,
     untrusted_note,
     withhold_tool_output,
@@ -1692,7 +1693,19 @@ class InteractiveAgentSession:
         return self._on_subagent_stop(input_data, tool_use_id, context)
 
     def _build_user_yield(self, content):
-        """Return SDK user message dict for the streaming input generator."""
+        """Return SDK user message dict for the streaming input generator.
+
+        Every prompt passes here: from users, chat bots, alerts and queued messages.
+        """
+        if isinstance(content, str):
+            content = escape_mentions(content)
+        else:
+            content = [
+                {**block, "text": escape_mentions(block["text"])}
+                if block["type"] == "text"
+                else block
+                for block in content
+            ]
         return {
             "type": "user",
             "message": {"role": "user", "content": content},

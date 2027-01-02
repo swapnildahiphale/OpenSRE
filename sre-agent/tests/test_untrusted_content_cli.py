@@ -54,7 +54,9 @@ def run(tmp_path, monkeypatch):
     scope = SessionScope("org", "team", "thread")
     stubs = []
 
-    def run(*tool_calls, tools=None, subagents=None, scripts=None, prepare=None):
+    def run(
+        *tool_calls, tools=None, subagents=None, scripts=None, prepare=None, prompts=("go",)
+    ):
         llm = StubLLM(*tool_calls, agents=scripts)
         stubs.append(llm)
         monkeypatch.setattr(
@@ -83,7 +85,7 @@ def run(tmp_path, monkeypatch):
             session = InteractiveAgentSession("thread", team_config=team, scope=scope)
             await session.start()
             try:
-                return [event async for event in session.execute("go")]
+                return [event for prompt in prompts async for event in session.execute(prompt)]
             finally:
                 await session.close()
 
@@ -436,3 +438,14 @@ def test_the_run_stops_if_an_output_cannot_even_be_withheld(run, monkeypatch):
     llm = run(("Bash", {"command": "echo SECRET-$((40+2))"}), ("Bash", {"command": "echo"}))
     assert "SECRET-42" not in llm.everything()
     assert llm.tool_results() == []
+
+
+def test_a_file_mentioned_in_a_prompt_is_not_read(run):
+    secret = run.workspace / "secret.txt"
+    llm = run(
+        tools=ToolsConfig(enabled=[]),
+        prompts=(f"look at @{secret} and", f'@"{secret}" please'),
+        prepare=lambda scope: write(secret, "INJECTED-BY-MENTION"),
+    )
+    assert injected(llm) == set()
+    assert f"look at \\@{secret} and" in llm.notes()

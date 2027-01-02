@@ -19,6 +19,10 @@ _RESERVED_TAG = re.compile(
     re.IGNORECASE,
 )
 
+# Where the CLI reads "@" as a mention: of a file, which it then attaches without asking the
+# tool policy, or of an agent or a resource.
+_MENTION = re.compile("(^|[\\s\ufeff\u3002\u3001\uff1f\uff01])@")
+
 # The model never gets this much of one text. The limit bounds the time to escape it.
 MAX_TEXT_LENGTH = 1_000_000
 
@@ -82,6 +86,11 @@ def wrap_untrusted(text: str, source: str, limit: Optional[int] = None) -> str:
         f"{escaped[:limit] if note else escaped}\n"
         f'</untrusted_data id="{envelope_id}">{note}'
     )
+
+
+def escape_mentions(text: str) -> str:
+    """Keep the CLI from expanding ``@path`` in a prompt. Mail addresses do not change."""
+    return _MENTION.sub(r"\1\\@", text)
 
 
 def untrusted_note(tool_name: str) -> str:
