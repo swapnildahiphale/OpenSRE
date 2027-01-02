@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import server_simple
+from config import TeamConfig
 from fastapi import HTTPException
 
 
@@ -18,7 +19,7 @@ def test_each_session_gets_its_own_team_token(monkeypatch):
 
     def load(token):
         loaded.append(token)
-        raise RuntimeError("no config")
+        return TeamConfig()
 
     async def start(thread_id, team_config, resume):
         scope = server_simple._scope_by_thread[thread_id]
@@ -48,6 +49,19 @@ def test_each_session_gets_its_own_team_token(monkeypatch):
     asyncio.run(run())
     assert started == {"a": ("org-a", "token-a"), "b": ("org-b", "token-b")}
     assert sorted(loaded) == ["token-a", "token-b"]
+
+
+@pytest.mark.parametrize("token", ["token", None])
+def test_no_investigation_without_the_teams_tool_settings(monkeypatch, token):
+    monkeypatch.setenv("CONFIG_SERVICE_URL", "http://config:8080")
+
+    def load(_):
+        raise ValueError("agents.a.tools must be a list")
+
+    monkeypatch.setattr("config.load_team_config", load)
+    with pytest.raises(RuntimeError, match="the investigation did not start") as error:
+        asyncio.run(server_simple._load_team_config(token))
+    assert ("agents.a.tools" if token else "no team token") in str(error.value)
 
 
 def test_callers_own_team_token_never_leaves_the_server(monkeypatch):
