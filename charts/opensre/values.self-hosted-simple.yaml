@@ -67,6 +67,8 @@ services:
     adminAuthMode: token
     teamAuthMode: token
     mcpPreview:
+      # No effect on config-service v1.2.8 and older: there preview is always on, for any
+      # team token. Upgrade or block the route, see docs/SELF_HOSTED_SIMPLE_INSTALL.md.
       enabled: false  # see SECURITY.md before turning it on
     migrations:
       hookEnabled: false  # embedded Postgres: hook Job runs before DB pod exists; initContainer migrates instead
