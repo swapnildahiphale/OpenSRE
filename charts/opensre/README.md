@@ -70,11 +70,24 @@ Required for the self-hosted-simple profile and any deploy whose agent command i
 | `AGENT_TURN_TIMEOUT_GRACE_SECONDS` | Agent | Extra simple-mode backstop after that cap so hung streams finalize the run (`investigationTimeout.turnTimeoutGraceSeconds`, [REDACTED] 30). |
 | Team token | Web UI session | Issued by config-service; not stored in Helm values. |
 
+An attachment host inside your network must also be in `global.outboundPrivateAllowlist` (below).
+
 Simple mode supports **one team per deployment**: see [SECURITY.md](../../SECURITY.md#one-team-per-deployment).
 
 If `INVESTIGATE_AUTH_TOKEN` is missing on the agent, startup logs an error and clients get **HTTP 503** (`INVESTIGATE_AUTH_TOKEN is not set; generate one with: openssl rand -hex 32`).
 
 Configure the AWS Secrets Manager keys under `externalSecrets.contract.*` in `values.yaml`.
+
+## Outbound requests
+
+`global.outboundPrivateAllowlist` (env `OUTBOUND_PRIVATE_ALLOWLIST` on web-ui, config-service and agent) lists internal hosts, IPs or CIDRs that connection tests, custom SSO providers and attachment downloads may reach. It is empty by default, so private addresses are refused. Rules: [SECURITY.md](../../SECURITY.md#outbound-requests). <!-- pragma: allowlist secret -->
+
+```yaml
+global:
+  outboundPrivateAllowlist: [idp.corp.example, 10.20.0.0/16]
+```
+
+The chart sets this variable on the pods, so a value in one of the `secrets.*` Secrets has no effect.
 
 ## Web UI / Agent runs
 

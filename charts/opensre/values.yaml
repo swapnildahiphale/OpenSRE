@@ -16,6 +16,10 @@ global:
     url: "" # e.g. http://opensre-config-service.opensre.svc.cluster.local:8080
     orgId: "pilot"
 
+  # Internal hosts that connection tests, SSO and attachment downloads may reach, as
+  # hostnames, IPs or CIDRs. Private addresses are refused without it (SECURITY.md).
+  outboundPrivateAllowlist: []
+
   # Public URL for the web UI (used by slack-bot for links in messages)
   webUiUrl: ""
 

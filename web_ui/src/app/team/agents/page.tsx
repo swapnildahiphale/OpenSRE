@@ -1283,8 +1283,8 @@ export default function AgentSettingsPage() {
 
                         const data = await res.json();
                         setConnectionTestResult({
-                          success: res.ok,
-                          message: data.message || (res.ok ? 'Connection successful!' : 'Connection failed'),
+                          success: data.success === true, // pragma: allowlist secret
+                          message: data.message || 'Connection failed',
                         });
                       } catch (e) {
                         setConnectionTestResult({

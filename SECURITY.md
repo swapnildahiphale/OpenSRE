@@ -115,6 +115,36 @@ If you expose OpenSRE on a network (VM, VPS, cloud instance), follow these steps
 
 4. **Prefer `server.py` (Kubernetes sandbox mode) for any shared / production deployment** — it provides process isolation that simple-mode intentionally omits.
 
+## Outbound requests
+
+Some features request a URL that a user typed. They run inside your network, so OpenSRE checks where the requests of these features go:
+
+| Feature | Service |
+|---|---|
+| A2A connection test: the agent URL and the OAuth2 token URL | web-ui |
+| Admin → SSO: issuer test, and token and user info requests to a custom provider | config-service | <!-- pragma: allowlist secret -->
+| Datadog integration test (`site`) | config-service |
+| Attachment downloads and `/proxy/files/{token}` (also limited to `ALLOWED_DOWNLOAD_HOSTS`) | sre-agent |
+
+- Only `http` and `https`, without credentials in the URL.
+- Refused by default: loopback, private, link-local, carrier-grade NAT, reserved and cloud metadata addresses, in IPv4 and IPv6. One refused address refuses the whole hostname. <!-- pragma: allowlist secret -->
+- The hostname is resolved once, and the connection goes to the addresses that were checked. A later DNS answer changes nothing.
+- Redirects are not followed. Each request has a time limit and a size limit (1 MB, attachments 100 MB). The A2A test has one time limit for the token request and the agent request together (10 seconds unless the caller sets it, at most 30).
+- The caller sees a fixed message and at most the HTTP status and a standard OAuth error code, never the response body or the network error. config-service and sre-agent log the details.
+- These requests ignore `HTTP_PROXY` / `HTTPS_PROXY`, because a proxy would resolve the hostname again.
+
+To permit an internal host, list it in `OUTBOUND_PRIVATE_ALLOWLIST` (chart: `global.outboundPrivateAllowlist`):
+
+| Entry | Permits |
+|---|---|
+| `idp.corp.example` | That exact hostname, also when it resolves to a private address. Never a metadata address. No wildcards |
+| `10.20.0.5`, `10.20.0.0/16`, `fd12::/48` | Those addresses, under any hostname |
+| `169.254.169.254` | A metadata address, only when listed by its own IP or range. Avoid this |
+
+An invalid entry is logged and permits nothing. Keep the list short: everyone who can use a feature above can reach the hosts on it.
+
+**Not covered:** everything that is not in the first table, including the requests the agent itself makes, with its shell, web fetch and integration skills. Restrict those with network egress rules.
+
 ---
 
 ## Hardening Checklist
@@ -155,6 +185,8 @@ Use this checklist before exposing any OpenSRE deployment beyond a personal lapt
 - [ ] Sandbox mode only: the sandbox namespace holds one Secret per direct sandbox (label `component=sandbox-credentials`). Limit who can read Secrets there, and enable encryption at rest for them. Run agent-sandbox v0.1.1 or a later supported version: v0.1.0 leaves these Secrets behind when a sandbox expires.
 - [ ] `OPENSRE_ALLOW_UNAUTH_LOCAL_DEV` is unset everywhere outside developer workstations. <!-- pragma: allowlist secret -->
 - [ ] Sandbox mode with k8s-gateway: sandboxes never get `INTERNAL_SERVICE_SECRET`. They reach the gateway through sandbox-router with a token limited to their own org for 24 hours; deleting the sandbox does not revoke it. The gateway itself must check `X-Internal-Service` and that the `cluster_id` belongs to the org.
+- [ ] `OUTBOUND_PRIVATE_ALLOWLIST` is empty, or lists only the internal hosts you need (see [Outbound requests](#outbound-requests)).
+- [ ] Egress rules (NetworkPolicy, security group) keep pods away from cloud metadata addresses and internal services they do not need.
 - [ ] Agent port (8001/8000) not published to `0.0.0.0`; all traffic enters via the proxy.
 - [ ] Firewall / security group allows only the proxy's IP range to reach the agent.
 - [ ] SSO / OIDC enabled for multi-user deployments (see [docs/SSO_SETUP.md](docs/SSO_SETUP.md)).

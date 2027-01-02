@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireSession } from '@/lib/requireSession';
 
 const RAPTOR_API_URL = process.env.RAPTOR_API_URL || 'http://localhost:8000';
 
@@ -10,11 +11,8 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ nodeId: string }> }
 ) {
-  const token = request.cookies.get('opensre_session_token')?.value;
-  
-  if (!token) {
-    return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-  }
+  const refused = await requireSession(request);
+  if (refused) return refused;
 
   const { nodeId } = await params;
   const { searchParams } = new URL(request.url);

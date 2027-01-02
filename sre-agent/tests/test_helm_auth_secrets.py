@@ -205,3 +205,22 @@ def test_simple_mode_reaches_the_gateway_and_can_be_limited_to_one_team(chart):
     # An exec probe would run as the agent's user with the server's secrets.
     probes = [v for k, v in container.items() if k.endswith("Probe")]
     assert probes and all("httpGet" in probe for probe in probes)
+
+
+@pytest.mark.parametrize("values", [None, SIMPLE])
+@pytest.mark.parametrize(
+    "override,expected",
+    [("", ""), ("global.outboundPrivateAllowlist={idp.corp,10.0.0.0/8}", "idp.corp,10.0.0.0/8")],
+)
+def test_outbound_allowlist_reaches_each_service_that_uses_it(chart, values, override, expected):
+    docs = _docs(_render(chart, *filter(None, [override]), values=values))
+    found = {
+        (doc["metadata"]["name"], env["value"])
+        for doc in docs
+        if doc["kind"] == "Deployment"
+        for container in doc["spec"]["template"]["spec"]["containers"]
+        for env in container.get("env") or []
+        if env["name"] == "OUTBOUND_PRIVATE_ALLOWLIST"
+    }
+    services = ("opensre-agent", "opensre-config-service", "opensre-web-ui")
+    assert found == {(name, expected) for name in services}

@@ -195,6 +195,25 @@ helm upgrade --install opensre charts/opensre \
 
 Company-specific overlays (hosts, IRSA, extra skills images) belong in a private overlay repo, not in this tree.
 
+## Upgrading / breaking change (outbound requests)
+
+Connection tests, custom SSO providers and attachment downloads now refuse private addresses. Before upgrading, list the internal hosts they need in your site overlay:
+
+```yaml
+global:
+  outboundPrivateAllowlist: [idp.corp.example, 10.20.0.0/16]
+```
+
+| If you use | Then |
+|---|---|
+| A custom (not Google or Microsoft) SSO issuer, an A2A agent, a Datadog host or an attachment host on a private address | List it, otherwise it is refused with a message that names `OUTBOUND_PRIVATE_ALLOWLIST`. An SSO issuer that is not listed blocks SSO login; token login still works |
+| An egress proxy (`HTTPS_PROXY`) for one of these | They now connect directly. Allow that in your egress rules |
+| URLs that redirect | Enter the final URL. Redirects are not followed |
+| Attachments over 100 MB | They are refused |
+| Scripts that call the web UI's `/api/*` | Send a session cookie, `Authorization` or `X-Admin-Token`, otherwise they get **HTTP 401**. Calls with only `X-Internal-Service` go to config-service directly | <!-- pragma: allowlist secret -->
+
+Rules and details: [SECURITY.md](../SECURITY.md#outbound-requests).
+
 ## Upgrading / breaking change (service and tenant auth)
 
 Before upgrading, check the two Secrets. Changing one key with `kubectl patch` keeps the rest.

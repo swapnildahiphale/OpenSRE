@@ -305,6 +305,7 @@ services:
     environment:
       - CONFIG_SERVICE_URL=http://config-service:8080
       - AGENT_SERVICE_URL=http://sre-agent:8000
+      - OUTBOUND_PRIVATE_ALLOWLIST=${OUTBOUND_PRIVATE_ALLOWLIST:-}
       - WEB_UI_SSO_ORG_ID=${WEB_UI_SSO_ORG_ID:-local}
       - WEB_UI_PUBLIC_BASE_URL=${WEB_UI_PUBLIC_BASE_URL:-http://localhost:3002}
       - OPENSRE_VERSION=${OPENSRE_VERSION:-dev}

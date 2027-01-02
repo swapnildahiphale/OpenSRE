@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOrchestratorBaseUrl } from "@/app/api/_utils/upstream";
+import { requireSession } from "@/lib/requireSession";
 
 export const runtime = "nodejs";
 
@@ -16,6 +17,9 @@ export const runtime = "nodejs";
  */
 
 export async function POST(req: NextRequest) {
+  const refused = await requireSession(req);
+  if (refused) return refused;
+
   const orchestratorUrl = getOrchestratorBaseUrl();
 
   try {
@@ -51,7 +55,10 @@ export async function POST(req: NextRequest) {
   }
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const refused = await requireSession(req);
+  if (refused) return refused;
+
   const orchestratorUrl = getOrchestratorBaseUrl();
 
   try {

@@ -156,4 +156,6 @@ SSO sessions share the org’s working team (`default` unless you set `SSO_DEFAU
 | Lands on `/` with no session after Entra | Cookie dropped on a cross-site 302. Current callback returns 200 HTML then navigates in-page. Rebuild `web-ui` if you are on an older image. |
 | `Invalid token` right after SSO | `TOKEN_PEPPER` used to hash the SSO token does not match `/api/v1/auth/me` |
 | Token exchange 500 / secret not configured | `SSO_CLIENT_SECRET` missing on config-service |
+| `… private or internal address` | The issuer of a custom provider is inside your network. List its hostname in `OUTBOUND_PRIVATE_ALLOWLIST` on config-service (chart: `global.outboundPrivateAllowlist`). See [SECURITY.md](../SECURITY.md#outbound-requests) |
+| `Token exchange failed: HTTP 400 (invalid_client)` or similar | The code comes from the identity provider. config-service logs its full answer |
 | Teams login / bot confusion | Wrong Entra app. Web console callback is `/api/auth/callback`. Teams uses `/api/messages` and `TEAMS_*`. |

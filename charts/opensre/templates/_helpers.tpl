@@ -41,6 +41,14 @@ What the agent's shell may use beyond its session (server_simple.py only).
 {{- end -}}
 
 {{/*
+Services that request a URL a user typed.
+*/}}
+{{- define "opensre.outboundEnv" -}}
+- name: OUTBOUND_PRIVATE_ALLOWLIST
+  value: {{ join "," .Values.global.outboundPrivateAllowlist | quote }}
+{{- end -}}
+
+{{/*
 Wall-clock investigation limits (server_simple.py backstop + agent.py receive_messages).
 */}}
 {{- define "opensre.agentInvestigationTimeoutEnv" -}}

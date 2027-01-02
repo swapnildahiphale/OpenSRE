@@ -38,6 +38,8 @@ Login is **token-to-cookie**:
 - the server sets `opensre_session_token` as an **httpOnly cookie**
 - API routes forward it upstream as `Authorization: Bearer <token>` if the client doesn’t provide an Authorization header
 
+`src/proxy.ts` answers 401 to an `/api/*` request without a session cookie, `Authorization` or `X-Admin-Token`, except for the login, SSO and health routes it lists. It does not check that the credential is valid; the route or the service behind it does. <!-- pragma: allowlist secret -->
+
 The login route now **validates** the token/JWT against `config_service: GET /api/v1/auth/me` before setting the cookie.
 
 Note: set `WEB_UI_COOKIE_SECURE=1` for real HTTPS deployments. For HTTP localhost tunnels, keep it `0`.
@@ -66,6 +68,9 @@ Do not enable this PKCE path for Entra confidential Web apps.
 Required env vars:
 - `CONFIG_SERVICE_URL`: base URL for upstream config service
 - `RAPTOR_API_URL`: base URL for RAPTOR knowledge base API (for Tree Explorer)
+
+Optional:
+- `OUTBOUND_PRIVATE_ALLOWLIST`: internal hosts the A2A connection test may reach (see [SECURITY.md](../SECURITY.md#outbound-requests))
 
 Example:
 - copy `env.example` → `.env.local` and edit

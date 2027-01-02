@@ -41,7 +41,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["."]
-only-include = ["agent.py", "events.py", "sandbox_server.py", "server.py", "sandbox_manager.py", "server_simple.py", "simple_mode_auth.py", "internal_http.py", "runtime_secrets.py", "session_scope.py", "session_api.py", "session_client.py", "attachment_urls.py", "agent_cli.py"]
+only-include = ["agent.py", "events.py", "sandbox_server.py", "server.py", "sandbox_manager.py", "server_simple.py", "simple_mode_auth.py", "internal_http.py", "runtime_secrets.py", "session_scope.py", "session_api.py", "session_client.py", "attachment_urls.py", "outbound_guard.py", "agent_cli.py"]
 
 [tool.uv]
 exclude-dependencies = ["orjson"]
