@@ -85,6 +85,7 @@ from skill_files import (
     shipped_skill_texts,
     skill_commands,
     skills_prompt,
+    warn_about_unshipped_skills,
 )
 from tool_output_sanitize import sanitize_tool_end_payload
 from tool_policy import CLI_SETTINGS, CLI_SETTINGS_FILE, ToolPolicy
@@ -1195,6 +1196,7 @@ class InteractiveAgentSession:
 
         # Build options for streaming input mode
         self._skills_plugin = shipped_claude_dir()
+        warn_about_unshipped_skills()
         # Loaded now, before the agent has a shell.
         shipped_skill_texts(self._skills_plugin)
         # From the shipped copy, because the agent's shell can change the one in the workspace.

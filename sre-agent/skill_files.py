@@ -21,6 +21,24 @@ def shipped_claude_dir() -> Path:
     return SHIPPED_CLAUDE_DIR if SHIPPED_CLAUDE_DIR.is_dir() else _APP_CLAUDE_DIR
 
 
+@lru_cache
+def warn_about_unshipped_skills() -> None:
+    """Runs once, before an agent has a shell that could add a folder to /app."""
+    shipped = shipped_claude_dir()
+    missing = [
+        file.parent.name
+        for file in sorted(_APP_CLAUDE_DIR.glob("skills/*/SKILL.md"))
+        if not (shipped / "skills" / file.parent.name / "SKILL.md").is_file()
+    ]
+    if missing:
+        logger.warning(
+            "These skills do not load, because they are in %s but not in %s: %s",
+            _APP_CLAUDE_DIR / "skills",
+            shipped / "skills",
+            ", ".join(missing),
+        )
+
+
 def refresh_workspace_skills(workspace: Path) -> Path:
     """Replace the workspace's ``.claude`` with the shipped one.
 

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import skill_files
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -283,3 +284,17 @@ def test_disabled_skill_dirs(tmp_path, monkeypatch, env, enabled, disabled, expe
     (tmp_path / "no-skill").mkdir()
     config = SkillsConfig(enabled=enabled, disabled=disabled)
     assert disabled_skill_dirs(str(tmp_path), config) == expected
+
+
+def test_a_skill_that_is_only_in_app_is_reported_once(tmp_path, monkeypatch, caplog):
+    for file in ("opt/skills/ok", "app/skills/ok", "app/skills/custom", "app/skills/no-skill"):
+        (tmp_path / file).mkdir(parents=True)  # pragma: allowlist secret
+        if "no-skill" not in file:
+            (tmp_path / file / "SKILL.md").write_text("# Skill")
+    monkeypatch.setattr(skill_files, "SHIPPED_CLAUDE_DIR", tmp_path / "opt")
+    monkeypatch.setattr(skill_files, "_APP_CLAUDE_DIR", tmp_path / "app")
+    skill_files.warn_about_unshipped_skills.cache_clear()
+    skill_files.warn_about_unshipped_skills()
+    skill_files.warn_about_unshipped_skills()
+    (record,) = caplog.records
+    assert record.getMessage().endswith(f"not in {tmp_path}/opt/skills: custom")
