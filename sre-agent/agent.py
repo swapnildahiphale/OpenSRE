@@ -80,7 +80,7 @@ from skill_files import (
     shipped_claude_dir,
 )
 from tool_output_sanitize import sanitize_tool_end_payload
-from tool_policy import ToolPolicy
+from tool_policy import CLI_SETTINGS, ToolPolicy
 from untrusted_content import (
     UNTRUSTED_CONTENT_POLICY,
     label_tool_output,
@@ -1010,6 +1010,9 @@ class NoPendingQuestionError(RuntimeError):
     """Raised when an answer arrives without an active user question."""
 
 
+logger = logging.getLogger(__name__)
+
+
 def _hook_output(event: str, fields: dict) -> dict:
     if not fields:
         return {}
@@ -1223,17 +1226,20 @@ class InteractiveAgentSession:
         # --- Dynamic config from team config service ---
         system_prompt = None
         root_config = None
-        subagent_configs = {}
+        self._tool_policy = ToolPolicy(None, None, [])
         if self.team_config:
             from config import (
                 build_delegation_addendum,
                 get_root_agent_config,
-                resolve_agent_tools,
                 resolve_model,
                 resolve_registered_agents,
             )
 
             root_config = get_root_agent_config(self.team_config)
+            subagent_configs = resolve_registered_agents(self.team_config)
+            self._tool_policy = ToolPolicy(
+                self.team_config.tools, root_config, subagent_configs.values()
+            )
 
             # Set system prompt directly (Method 4 from SDK docs)
             if root_config and root_config.prompt.system:
@@ -1253,7 +1259,6 @@ class InteractiveAgentSession:
             # Build subagents: reachability over sub_agents edges (KI-1 fix).
             # resolve_registered_agents already excludes the root and any agent
             # that is disabled, unreachable, or has no system prompt.
-            subagent_configs = resolve_registered_agents(self.team_config)
             for name, agent_cfg in subagent_configs.items():
                 sub_prompt = agent_cfg.prompt.system or ""
                 if ctx_block:
@@ -1265,7 +1270,7 @@ class InteractiveAgentSession:
                     description=agent_cfg.description or f"{name} specialist",
                     prompt=sub_prompt,
                     model=resolve_model(agent_cfg.model.name),
-                    tools=resolve_agent_tools(agent_cfg.tools),
+                    tools=self._tool_policy.offered_tools(name),
                     maxTurns=agent_cfg.max_turns,
                 )
 
@@ -1290,24 +1295,8 @@ class InteractiveAgentSession:
                 f"{', '.join(subagents.keys())}"
             )
 
-        # Resolve allowed tools from config or defaults.
-        # resolve_agent_tools returns None for wildcard/bogus (LangGraph) names,
-        # or a real SDK-tool subset when the config explicitly names valid tools.
-        allowed_tools = self.DEFAULT_TOOLS
-        if root_config:
-            resolved = resolve_agent_tools(root_config.tools)
-            if resolved is not None:
-                # A real SDK-tool subset was configured — honour it.
-                allowed_tools = [
-                    t for t in resolved if t not in root_config.tools.disabled
-                ]
-            else:
-                # Wildcard or stale LangGraph names → full DEFAULT_TOOLS minus
-                # any explicitly disabled entries.
-                tc = root_config.tools
-                allowed_tools = [t for t in self.DEFAULT_TOOLS if t not in tc.disabled]
-
-        self._tool_policy = ToolPolicy(root_config, subagent_configs.values())
+        offered = self._tool_policy.offered_tools()
+        allowed_tools = [t for t in self.DEFAULT_TOOLS if offered is None or t in offered]  # pragma: allowlist secret
 
         options_kwargs = dict(
             cwd=self._cwd,
@@ -1315,9 +1304,10 @@ class InteractiveAgentSession:
             # the agent's shell, a cloned repository or an attachment can put them
             # there, and the CLI applies them even in the middle of a session.
             setting_sources=[],
-            # Its events reach the model without passing the PostToolUse hook that
-            # labels tool output.
-            disallowed_tools=["Monitor"],
+            # Their results reach the model without passing the PostToolUse hook that
+            # labels tool output. Workflow agents also start without a known parent, and
+            # ScheduleWakeup runs its prompt later as the root agent.
+            disallowed_tools=["Monitor", "Workflow", "ScheduleWakeup"],
             allowed_tools=allowed_tools,
             permission_mode="acceptEdits",
             can_use_tool=self._can_use_tool_handler,
@@ -1345,8 +1335,7 @@ class InteractiveAgentSession:
             options_kwargs["plugins"] = [
                 {"type": "local", "path": str(self._skills_plugin)}  # pragma: allowlist secret
             ]
-        # The CLI's own memory files would enter the system prompt of later turns.
-        options_kwargs["env"] = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+        options_kwargs["env"] = dict(CLI_SETTINGS)
         if self.scope is not None:
             from session_scope import cli_wrapper
 
@@ -1619,33 +1608,38 @@ class InteractiveAgentSession:
     # --- async trampolines for SDK registration (HookCallback requires Awaitable) ---
 
     async def _async_pre_tool_use(self, input_data, tool_use_id, context):
-        agent_type = input_data.get("agent_type")
-        if not agent_type:
-            agent_type = self._resolve_agent(input_data.get("agent_id"))[0]
-        refusal = self._tool_policy.refusal(input_data.get("tool_name"), agent_type)
-        self._on_pre_tool_use(input_data, tool_use_id, context)
+        refusal = self._tool_policy.refusal(
+            input_data["tool_name"],
+            input_data.get("tool_use_id") or tool_use_id,
+            input_data.get("agent_id"),
+            input_data.get("agent_type"),
+        )
+        self._record(self._on_pre_tool_use, input_data, tool_use_id, context)
         if refusal is None:
             return {}
         # The CLI sends no further event for a refused call.
-        self._on_post_tool_use_failure(
+        self._record(
+            self._on_post_tool_use_failure,
             {**input_data, "hook_event_name": "PostToolUseFailure", "error": refusal},
             tool_use_id,
             context,
         )
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": refusal,
-            }
-        }
+        return _hook_output(
+            "PreToolUse",
+            {"permissionDecision": "deny", "permissionDecisionReason": refusal},
+        )
+
+    @staticmethod
+    def _record(handler, input_data, tool_use_id, context) -> None:
+        """Run bookkeeping for the UI. It must not change what the hook returns."""
+        try:
+            handler(input_data, tool_use_id, context)
+        except Exception:
+            logger.exception("Could not record a hook event")
 
     async def _async_post_tool_use(self, input_data, tool_use_id, context):
-        try:
-            self._on_post_tool_use(input_data, tool_use_id, context)
-        except Exception:
-            # An exception here would hand the model the output without its label.
-            logging.getLogger(__name__).exception("Could not record a tool result")
+        self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
+        self._record(self._on_post_tool_use, input_data, tool_use_id, context)
         tool_name = input_data.get("tool_name", "Unknown")
         path = str((input_data.get("tool_input") or {}).get("file_path") or "")
         if tool_name == "Read" and is_shipped_skill_file(path, self._cwd):
@@ -1655,14 +1649,20 @@ class InteractiveAgentSession:
         )
 
     async def _async_post_tool_use_failure(self, input_data, tool_use_id, context):
-        self._on_post_tool_use_failure(input_data, tool_use_id, context)
+        self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
+        self._record(self._on_post_tool_use_failure, input_data, tool_use_id, context)
         note = untrusted_note(input_data.get("tool_name", "Unknown"))
         return _hook_output("PostToolUseFailure", {"additionalContext": note})
 
     async def _async_subagent_start(self, input_data, tool_use_id, context):
-        return self._on_subagent_start(input_data, tool_use_id, context)
+        agent_id = input_data.get("agent_id")
+        if agent_id:
+            self._tool_policy.agent_started(agent_id, input_data.get("agent_type"))
+        self._record(self._on_subagent_start, input_data, tool_use_id, context)
+        return {}
 
     async def _async_subagent_stop(self, input_data, tool_use_id, context):
+        self._tool_policy.agent_stopped(input_data.get("agent_id"))
         return self._on_subagent_stop(input_data, tool_use_id, context)
 
     def _build_user_yield(self, content):
@@ -1746,6 +1746,7 @@ class InteractiveAgentSession:
         self._pending_tool_ends = []  # Reset pending tool ends
         self._pending_events = []  # For timeout events, etc.
         self._outstanding_background_tasks.clear()
+        self._tool_policy.start_turn()
         success = False
         error_occurred = False
         # Concurrent query(AsyncIterable) task — see note at create_task below.

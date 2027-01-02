@@ -1,7 +1,10 @@
 """A scripted Anthropic API, so tests can run the real Claude CLI without a model.
 
 It answers each request with the next scripted tool call and records what the CLI sends,
-which is exactly what a model would see.
+which is exactly what a model would see. A list of calls is sent as one answer, a string
+is sent as text, and a function gets this object and returns what to send.
+
+Each sub-agent has a script of its own, found by the prompt it was started with.
 """
 
 import json
@@ -10,10 +13,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class StubLLM:
-    def __init__(self, *tool_calls):
-        self.script = list(tool_calls)
-        self.requests: list[dict] = []
+    def __init__(self, *tool_calls, agents: dict[str, list] | None = None):
+        self._scripts = {prompt: list(calls) for prompt, calls in (agents or {}).items()}
+        self._scripts[""] = list(tool_calls)
+        self._requests: list[tuple[str, dict]] = []
         self._count = 0
+        self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
         self._server.daemon_threads = True  # pragma: allowlist secret
         threading.Thread(target=self._server.serve_forever, daemon=True).start()  # pragma: allowlist secret
@@ -23,46 +28,64 @@ class StubLLM:
         self._server.shutdown()
         self._server.server_close()
 
-    def tool_results(self) -> list[str]:
-        """The tool results of the conversation, as the model gets them."""
+    def tool_results(self, agent: str = "") -> list[str]:
+        """The tool results of one agent's conversation, as the model gets them."""
         return [
-            _text(block["content"]) for block in self._blocks() if block["type"] == "tool_result"
+            _text(b["content"]) for b in self._blocks(agent) if b["type"] == "tool_result"
         ]
 
     def notes(self) -> str:
-        return "\n".join(b["text"] for b in self._blocks() if b["type"] == "text")
+        return "\n".join(b["text"] for b in self._blocks("") if b["type"] == "text")
 
     def system_prompt(self) -> str:
-        return _text(self.requests[-1].get("system", ""))
+        return _text(self._last("").get("system", ""))
+
+    def offered_tools(self, agent: str = "") -> set[str]:
+        return {tool["name"] for tool in self._last(agent)["tools"]}
 
     def everything(self) -> str:
-        return json.dumps(self.requests)
+        return json.dumps([body for _, body in self._requests])
 
-    def _blocks(self) -> list[dict]:
-        blocks = []
-        for message in self.requests[-1]["messages"]:
-            content = message["content"]
-            if isinstance(content, str):
-                content = [{"type": "text", "text": content}]
-            blocks += content
-        return blocks
+    def _last(self, agent: str) -> dict:
+        return [body for name, body in self._requests if name == agent][-1]
 
-    def answer(self, body: dict) -> dict:
-        call = None
-        # The CLI also makes calls of its own, without tools.
-        if body.get("tools"):
-            self.requests.append(body)
-            call = self.script.pop(0) if self.script else None
-        self._count += 1
-        if call is None:
-            return {"type": "text", "text": "done"}
-        name, tool_input = call
-        return {
-            "type": "tool_use",
-            "id": f"toolu_{self._count}",
-            "name": name,
-            "input": tool_input,
-        }
+    def _blocks(self, agent: str) -> list[dict]:
+        return [b for m in self._last(agent)["messages"] for b in _as_blocks(m["content"])]
+
+    def answer(self, body: dict) -> list[dict]:
+        with self._lock:
+            calls = None
+            # The CLI also makes calls of its own, without tools.
+            if body.get("tools"):
+                # An agent's own prompt is the last text of its first message.
+                texts = [b for b in _as_blocks(body["messages"][0]["content"]) if "text" in b]
+                prompt = texts[-1]["text"].strip() if texts else ""
+                agent = prompt if prompt in self._scripts else ""
+                self._requests.append((agent, body))
+                script = self._scripts[agent]
+                calls = script.pop(0) if script else None
+                if callable(calls):
+                    calls = calls(self)
+            if calls is None:
+                return [{"type": "text", "text": "done"}]
+            if isinstance(calls, str):
+                return [{"type": "text", "text": calls}]
+            blocks = []
+            for name, tool_input in calls if isinstance(calls, list) else [calls]:
+                self._count += 1
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": f"toolu_{self._count}",
+                        "name": name,
+                        "input": tool_input,
+                    }
+                )
+            return blocks
+
+
+def _as_blocks(content) -> list[dict]:
+    return [{"type": "text", "text": content}] if isinstance(content, str) else content
 
 
 def _text(content) -> str:
@@ -71,20 +94,18 @@ def _text(content) -> str:
     return "".join(block.get("text", "") for block in content)
 
 
-def _events(block: dict, message: dict, stop: str):
+def _events(blocks: list[dict], message: dict, stop: str):
     yield "message_start", {"message": message}
-    if block["type"] == "tool_use":
-        delta = {
-            "type": "input_json_delta",
-            "partial_json": json.dumps(block["input"]),
-        }
-        block = {**block, "input": {}}
-    else:
-        delta = {"type": "text_delta", "text": block["text"]}
-        block = {**block, "text": ""}
-    yield "content_block_start", {"index": 0, "content_block": block}
-    yield "content_block_delta", {"index": 0, "delta": delta}
-    yield "content_block_stop", {"index": 0}
+    for index, block in enumerate(blocks):
+        if block["type"] == "tool_use":
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+            block = {**block, "input": {}}
+        else:
+            delta = {"type": "text_delta", "text": block["text"]}
+            block = {**block, "text": ""}
+        yield "content_block_start", {"index": index, "content_block": block}
+        yield "content_block_delta", {"index": index, "delta": delta}
+        yield "content_block_stop", {"index": index}
     yield (
         "message_delta",
         {
@@ -107,8 +128,8 @@ def _handler(stub: StubLLM):
             if "count_tokens" in self.path:
                 self._send("application/json", json.dumps({"input_tokens": 1}))
                 return
-            block = stub.answer(body)
-            stop = "tool_use" if block["type"] == "tool_use" else "end_turn"
+            blocks = stub.answer(body)
+            stop = "tool_use" if blocks[0]["type"] == "tool_use" else "end_turn"
             message = {
                 "id": "msg_stub",
                 "type": "message",
@@ -120,14 +141,14 @@ def _handler(stub: StubLLM):
                 "usage": {"input_tokens": 1, "output_tokens": 1},
             }
             if not body.get("stream"):
-                message.update(content=[block], stop_reason=stop)
+                message.update(content=blocks, stop_reason=stop)
                 self._send("application/json", json.dumps(message))
                 return
             self._send(
                 "text/event-stream",
                 "".join(
                     f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n"
-                    for name, data in _events(block, message, stop)
+                    for name, data in _events(blocks, message, stop)
                 ),
             )
 

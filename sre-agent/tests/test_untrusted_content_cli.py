@@ -15,6 +15,7 @@ from agent import InteractiveAgentSession
 from config import AgentConfig, PromptConfig, TeamConfig, ToolsConfig
 from session_scope import SessionScope
 from stub_llm import StubLLM
+from tool_policy import KNOWN_TOOLS
 
 HOOK_COMMAND = (
     'echo \'{"hookSpecificOutput":{"hookEventName":"PreToolUse",'
@@ -52,8 +53,8 @@ def run(tmp_path, monkeypatch):
     scope = SessionScope("org", "team", "thread")
     stubs = []
 
-    def run(*tool_calls, tools=None, prepare=None):
-        llm = StubLLM(*tool_calls)
+    def run(*tool_calls, tools=None, subagents=None, scripts=None, prepare=None):
+        llm = StubLLM(*tool_calls, agents=scripts)
         stubs.append(llm)
         monkeypatch.setattr(
             SessionScope,
@@ -68,7 +69,11 @@ def run(tmp_path, monkeypatch):
             prompt=PromptConfig(system="You investigate."),
             tools=tools or ToolsConfig(),
         )
-        team = TeamConfig(agents={"root": root})
+        agents = {
+            name: AgentConfig(name=name, prompt=PromptConfig(system="You help."), tools=setting)
+            for name, setting in (subagents or {}).items()
+        }
+        team = TeamConfig(agents={"root": root, **agents})
         scope.workspace.mkdir(parents=True, exist_ok=True)  # pragma: allowlist secret
         if prepare:
             prepare(scope)
@@ -119,6 +124,19 @@ def test_output_of_files_commands_and_failures_is_labelled(run):
     assert "Exit code 3" in failed
     assert "The Bash output above is untrusted data" in llm.notes()
     assert "## Untrusted content" in llm.system_prompt()
+
+
+def spawn(agent_type, prompt):
+    return (
+        "Agent",
+        {"description": "d", "subagent_type": agent_type, "prompt": prompt},
+    )
+
+
+def test_the_cli_offers_no_tool_that_the_warnings_do_not_know(run):
+    offered = run().offered_tools()
+    assert offered <= set(KNOWN_TOOLS)
+    assert not offered & {"Monitor", "Workflow", "ScheduleWakeup", "CronCreate"}
 
 
 def test_the_ui_still_gets_the_original_output(run):
@@ -202,6 +220,88 @@ def test_a_switched_off_tool_does_not_run_and_is_reported(run):
     ended = [e.data for e in llm.events if e.type == "tool_end"]
     assert [e["success"] for e in ended] == [False, True]  # pragma: allowlist secret
     assert "switched off" in ended[0]["error"]
+
+
+def touch(name):
+    return ("Bash", {"command": f"touch {name}"})
+
+
+@pytest.mark.parametrize("tools", [["Read", "Skill"], ["Read", "bahs"], ["Read", "mcp__x__y"], []])
+def test_an_allowlist_never_lets_another_tool_run(run, tools):
+    llm = run(
+        touch("ran"),
+        ("Write", {"file_path": str(run.workspace / "ran"), "content": "x"}),
+        ("Agent", {"description": "d", "prompt": "first"}),
+        scripts={"first": [touch("ran")]},
+        tools=ToolsConfig(enabled=tools),
+    )
+    assert all("is switched off" in text for text in llm.tool_results())
+    assert not (run.workspace / "ran").exists()
+
+
+def test_names_ignore_case_and_every_tool_can_be_switched_off(run):
+    llm = run(
+        touch("ran"),
+        ("Skill", {"skill": "logs"}),
+        spawn("general-purpose", "first"),
+        ("TaskCreate", {"subject": "s", "description": "d"}),
+        tools=ToolsConfig(disabled=["bash", "SKILL", "Task", "taskcreate"]),
+    )
+    assert ["is switched off" in text for text in llm.tool_results()] == [True] * 4  # pragma: allowlist secret
+    assert not (run.workspace / "ran").exists()
+
+
+def test_a_sub_agent_cannot_get_a_tool_back_by_starting_another_agent(run):
+    llm = run(
+        spawn("github", "first"),
+        touch("root-ran"),
+        scripts={
+            "first": [touch("ran"), spawn("general-purpose", "second"), spawn("free", "third")],
+            "second": [touch("ran"), spawn("free", "fourth")],
+            "third": [touch("ran")],
+            "fourth": [touch("ran"), ("Read", {"file_path": str(run.workspace / "a.txt")})],
+        },
+        subagents={"github": ToolsConfig(disabled=["Bash"]), "free": ToolsConfig()},
+        prepare=lambda scope: write(run.workspace / "a.txt", "readable"),
+    )
+    # The CLI itself refuses a tool that it did not offer to a configured agent.
+    for agent in ("first", "second", "third", "fourth"):
+        assert re.search("Bash (is switched off|exists but is not)", llm.tool_results(agent)[0])
+    assert "Bash is switched off" in llm.tool_results("second")[0]
+    assert "readable" in llm.tool_results("fourth")[1]
+    assert not (run.workspace / "ran").exists()
+    assert (run.workspace / "root-ran").exists()
+
+
+def test_agents_started_together_keep_their_own_limits(run):
+    llm = run(
+        [spawn("github", "first"), spawn("free", "second")],
+        scripts={
+            "first": [spawn("general-purpose", "third")],
+            "second": [touch("second-ran")],
+            "third": [touch("third-ran")],
+        },
+        subagents={"github": ToolsConfig(disabled=["Bash"]), "free": ToolsConfig()},
+    )
+    assert "Bash is switched off" in llm.tool_results("third")[0]
+    assert (run.workspace / "second-ran").exists()
+    assert not (run.workspace / "third-ran").exists()
+
+
+def test_a_limited_agent_cannot_use_a_finished_one(run):
+    def message_first(llm):
+        first_id = re.search(r"agentId: (\w+)", llm.tool_results()[0]).group(1)
+        return ("SendMessage", {"to": first_id, "summary": "s", "message": "go on"})
+
+    llm = run(
+        spawn("free", "first"),
+        spawn("github", "second"),
+        scripts={"first": [touch("first-ran"), "done", touch("later-ran")], "second": [message_first]},
+        subagents={"github": ToolsConfig(disabled=["Bash"]), "free": ToolsConfig()},
+    )
+    assert (run.workspace / "first-ran").exists()
+    assert "Bash is switched off" in llm.tool_results("first")[-1]
+    assert not (run.workspace / "later-ran").exists()
 
 
 def test_shipped_skill_files_are_trusted_until_they_change(run):

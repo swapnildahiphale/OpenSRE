@@ -26,6 +26,7 @@ from runtime_secrets import (
     forget_session_secret,
     register_session_secret,
 )
+from tool_policy import CLI_SETTINGS
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +204,7 @@ class SessionScope:
             "ANTHROPIC_BASE_URL": f"{base_url}/llm",
             "ANTHROPIC_API_KEY": self.session_token,
             "CLAUDE_CONFIG_DIR": str(self.claude_config_dir),
-            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            **CLI_SETTINGS,
             "NO_PROXY": ",".join(filter(None, no_proxy)),
         }
         env["no_proxy"] = env["NO_PROXY"]
