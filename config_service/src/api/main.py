@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import OperationalError, StatementError
 
+from src import mcp_preview
 from src.api.routes.admin import router as admin_router
 from src.api.routes.audit import router as audit_router
 from src.api.routes.auth_me import router as auth_router
@@ -83,7 +84,8 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def startup_event():
-        """Seed configuration from YAML in local development mode."""
+        """Report unusable secrets, clean up after previews and, in development, seed from YAML."""
+        mcp_preview.start_deleting_leftovers()
         startup_logger = app_logger().bind(component="startup")
         for name, effect in (
             ("INTERNAL_SERVICE_SECRET", "/api/v1/internal/* returns HTTP 503"),

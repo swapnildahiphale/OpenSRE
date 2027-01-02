@@ -49,6 +49,11 @@ for line in sys.stdin:
 """
 
 
+@pytest.fixture(autouse=True)  # pragma: allowlist secret
+def no_known_directories(monkeypatch):
+    monkeypatch.setattr(mcp_preview, "_workdirs", set())
+
+
 @pytest.fixture()
 def enabled(monkeypatch):
     monkeypatch.setenv("MCP_PREVIEW_ENABLED", "true")  # pragma: allowlist secret
@@ -492,6 +497,33 @@ def test_a_stuck_supervisor_does_not_leave_processes(enabled, monkeypatch):
     assert mcp_preview._descendants(os.getpid()) == {}, "not even zombies"
 
 
+@needs_landlock
+def test_a_supervisor_that_ends_by_itself_is_still_a_timeout(enabled, monkeypatch):
+    monkeypatch.setattr(mcp_preview, "TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(mcp_preview, "_STOP_SECONDS", 1)
+    started, descendants = mcp_preview.anyio.open_process, mcp_preview._descendants
+    ended = []
+
+    async def then_stuck(*args, **kwargs):
+        process = await started(*args, **kwargs)
+        os.kill(process.pid, signal.SIGSTOP)
+        return process
+
+    def then_ended(supervisor):
+        found = descendants(supervisor)
+        if not ended:
+            os.kill(supervisor, signal.SIGKILL)
+            while Path(f"/proc/{supervisor}").exists():
+                time.sleep(0.01)
+            ended.append(supervisor)
+        return found
+
+    monkeypatch.setattr(mcp_preview.anyio, "open_process", then_stuck)
+    monkeypatch.setattr(mcp_preview, "_descendants", then_ended)
+    assert run("-c", SERVER)["error"] == "Connection timeout"
+    assert ended
+
+
 # Two trees of 1200 levels, the second moved to the bottom of the first: deeper than Python
 # recurses, and with a path longer than the kernel accepts.
 DEEP_TREE = """
@@ -525,6 +557,78 @@ def test_a_failed_cleanup_is_logged_and_not_an_error(enabled, monkeypatch, tmp_p
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(mcp_preview, "_delete", fail)
     assert run("-c", SERVER)["success"]
+
+
+@needs_landlock
+def test_leftovers_are_deleted_at_the_next_start(ctx, enabled, monkeypatch, tmp_path):  # noqa: F811
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    with monkeypatch.context() as killed:
+        killed.setattr(mcp_preview, "_delete", lambda workdir: os.stat(f"{workdir}/gone"))
+        assert "built" in run("-c", DEEP_TREE)["error_details"]
+    record = scratch / mcp_preview._RECORD
+    (leftover,) = set(scratch.iterdir()) - {record}
+    record.chmod(0)
+    scratch.chmod(0o300)  # Like /scratch in the image: usable, but not listable.
+    monkeypatch.setattr(mcp_preview, "_workdirs", set())
+    threads = []
+    start = mcp_preview.start_deleting_leftovers
+    monkeypatch.setattr(mcp_preview, "start_deleting_leftovers", lambda: threads.append(start()))
+    with ctx:
+        threads[0].join(20)
+    scratch.chmod(0o700)
+    assert not leftover.exists()
+    assert list(scratch.iterdir()) == []
+
+
+def test_only_real_preview_directories_are_deleted_at_start(monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "scratch"))
+    for name in ("outside", "scratch/other", "scratch/mcp-preview-leftover"):
+        (tmp_path / name).mkdir(parents=True)  # pragma: allowlist secret
+        (tmp_path / name / "file").touch()
+    (tmp_path / "scratch/mcp-preview-linked_1").symlink_to(tmp_path / "outside")
+    names = ["other", "../outside", "mcp-preview-../../outside", "mcp-preview-linked_1"]
+    names += ["mcp-preview-vanished", "mcp-preview-leftover"]
+    (tmp_path / "scratch" / mcp_preview._RECORD).write_text("\n".join(names))
+    mcp_preview.start_deleting_leftovers().join(20)
+    assert (tmp_path / "outside/file").exists() and (tmp_path / "scratch/other/file").exists()
+    assert not (tmp_path / "scratch/mcp-preview-leftover").exists()
+    assert mcp_preview._workdirs == set()
+
+
+@pytest.mark.parametrize("problem", ["directory", "link", "foreign", "unreadable"])
+def test_an_unusable_record_does_not_stop_the_start(monkeypatch, tmp_path, problem):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    (tmp_path / "mcp-preview-existing").mkdir()
+    record = tmp_path / mcp_preview._RECORD
+    (tmp_path / "names").write_text("mcp-preview-existing")
+    if problem == "directory":
+        record.mkdir()
+    elif problem == "link":
+        record.symlink_to(tmp_path / "names")
+    else:
+        record.write_text("mcp-preview-existing")
+    if problem == "foreign":
+        other = os.geteuid() + 1
+        monkeypatch.setattr(mcp_preview.os, "geteuid", lambda: other)
+    if problem == "unreadable":
+
+        def fail(*args, **kwargs):
+            raise PermissionError("refused")
+
+        monkeypatch.setattr(Path, "read_text", fail)
+    assert mcp_preview.start_deleting_leftovers() is None
+    assert (tmp_path / "mcp-preview-existing").exists()
+
+
+@needs_landlock
+def test_a_server_cannot_read_which_directories_exist(enabled, monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    record = str(tmp_path / mcp_preview._RECORD)
+    code = f"import os; assert os.path.exists({record!r})\n{SERVER}"
+    seen = json.loads(run("-c", code, record)["tools"][0].description)
+    assert seen["read"] == {record: False}
 
 
 @needs_landlock

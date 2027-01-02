@@ -13,10 +13,11 @@ import signal
 import stat
 import sys
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import IO, Any, AsyncIterator, Dict, List, Optional, Set
+from typing import IO, Any, AsyncIterator, Dict, Iterable, List, Optional, Set
 
 import anyio
 import anyio.to_thread
@@ -41,7 +42,12 @@ DEFAULT_ALLOWED_COMMANDS = "npx,uvx"  # pragma: allowlist secret
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"  # pragma: allowlist secret
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+_WORKDIR = re.compile(r"mcp-preview-[a-z0-9_]{8}")
+_RECORD = "mcp-preview-directories"
+
 _running = 0
+_workdirs: Set[str] = set()
+_workdirs_lock = threading.Lock()
 
 
 class PreviewUnavailable(RuntimeError):
@@ -183,7 +189,10 @@ def _kill_tree(supervisor: int) -> Dict[int, bool]:
     while True:  # pragma: allowlist secret
         seen = {**dict.fromkeys(seen, False), **_descendants(supervisor)}
         if not any(seen.values()) or time.monotonic() > end:
-            os.killpg(supervisor, signal.SIGKILL)
+            try:
+                os.killpg(supervisor, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # It ended by itself in the meantime.
             return seen
         for pid, running in seen.items():
             if running:
@@ -308,9 +317,79 @@ def _delete(workdir: str) -> None:
     os.rmdir(workdir)
 
 
+def _record(*, add: Iterable[str] = (), remove: Iterable[str] = ()) -> None:
+    """Keep the names of existing preview directories in a file, for the next start.
+
+    The service cannot list the directory for temporary files, because then a preview
+    could find the directories of the others.
+    """
+    record = Path(tempfile.gettempdir(), _RECORD)
+    new = record.with_suffix(".new")
+    with _workdirs_lock:
+        _workdirs.update(add)
+        _workdirs.difference_update(remove)
+        new.unlink(missing_ok=True)  # pragma: allowlist secret
+        if not _workdirs:
+            record.unlink(missing_ok=True)  # pragma: allowlist secret
+            return
+        with open(new, "x") as names:
+            names.write("\n".join(sorted(_workdirs)))
+        os.replace(new, record)
+
+
+def _recorded() -> List[str]:
+    record = Path(tempfile.gettempdir(), _RECORD)
+    try:
+        status = record.lstat()
+        if not stat.S_ISREG(status.st_mode) or status.st_uid != os.geteuid():
+            return []
+        record.chmod(0o600)  # A server could have taken the permissions away.
+        names = record.read_text(errors="replace").split("\n")
+    except FileNotFoundError:
+        return []
+    return [name for name in names if _WORKDIR.fullmatch(name)]
+
+
+def _delete_leftovers(names: List[str]) -> None:
+    for name in names:
+        path = os.path.join(tempfile.gettempdir(), name)
+        try:
+            try:
+                status = os.lstat(path)
+                # Only a directory that this service made, and never the target of a link.
+                if stat.S_ISDIR(status.st_mode) and status.st_uid == os.geteuid():
+                    _delete(path)
+                    logger.info("mcp_preview_leftover_deleted", path=path)  # pragma: allowlist secret
+            except FileNotFoundError:
+                pass
+            _record(remove=[name])
+        except OSError as error:
+            logger.error("mcp_preview_not_deleted", path=path, error=str(error))
+
+
+def start_deleting_leftovers() -> Optional[threading.Thread]:
+    """Delete what previews left behind when the service was killed. Call before serving.
+
+    It runs in the background, because a server can leave very many files.
+    """
+    try:
+        names = _recorded()
+    except OSError as error:
+        logger.error("mcp_preview_leftovers_unknown", error=str(error))
+        return None
+    if not names:
+        return None
+    _workdirs.update(names)
+    thread = threading.Thread(target=_delete_leftovers, args=(names,), daemon=True)  # pragma: allowlist secret
+    thread.start()
+    return thread
+
+
 async def _run(executable: str, args: List[str], env_vars: Dict[str, str]) -> Dict[str, Any]:
     workdir = str(Path(tempfile.mkdtemp(prefix="mcp-preview-")).resolve())
+    name = os.path.basename(workdir)
     try:
+        _record(add=[name])
         # Unnamed: by name, the server could replace it with a link to a secret file.
         with tempfile.TemporaryFile() as stderr:
             result = _failure(
@@ -332,6 +411,7 @@ async def _run(executable: str, args: List[str], env_vars: Dict[str, str]) -> Di
         with anyio.CancelScope(shield=True):  # pragma: allowlist secret
             try:
                 await anyio.to_thread.run_sync(_delete, workdir)
+                _record(remove=[name])
             except OSError as error:
                 logger.error("mcp_preview_not_deleted", path=workdir, error=str(error))
 
