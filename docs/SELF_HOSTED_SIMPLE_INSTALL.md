@@ -127,10 +127,17 @@ Investigation wall-clock limits (chart `services.agent.simpleModeAuth.investigat
 
 ### Upgrading to labelled untrusted content
 
-No new setting or secret. Check two things before you upgrade the agent:
+No new setting or secret. Check these before you upgrade the agent:
 
-1. **Tool restrictions now apply.** `tools.enabled` and `tools.disabled` in the team configuration used to be advice; calls to a switched-off tool are now refused. If an agent needs a tool that its configuration leaves out, add it.
-2. **Workspace settings no longer load.** If your image adds `CLAUDE.md`, `.claude/settings.json` or `.mcp.json`, move the instructions to the agent's prompt in the team configuration. Add your own skills to the image under `/opt/opensre/.claude/skills` and `/app/.claude/skills`.
+1. **Tool settings are now enforced**, for every tool and every agent. Look at each `tools` setting in the team configuration:
+   - `tools.enabled` is an allowlist. Add what the agent needs besides the obvious: `Skill` and `Bash` to use skills, `Agent` to start sub-agents.
+   - A name that matches no tool, such as `docker_ps`, grants nothing. It used to switch every tool on, so **an agent whose list has only such names loses its tools**. The agent logs these names. An empty list means no tools.
+   - A sub-agent cannot use a tool that the agent above it may not use. A root agent that only delegates needs the tools of its sub-agents in its own list.
+   - The tool switches on the configuration page of the web console now work. Look for tools that someone switched off there.
+   - Teams that applied a template before this release have the old names in their configuration: apply the new version of the template, or remove `tools` from its agents.
+2. **The agent needs its configuration.** If config-service is down, or a `tools` setting has the wrong type, the investigation stops with an error instead of running with every tool on.
+3. **Workspace settings no longer load.** If your image adds `CLAUDE.md`, `.claude/settings.json` or `.mcp.json`, move the instructions to the agent's prompt in the team configuration. Add your own skills to the image under `/opt/opensre/.claude/skills` and `/app/.claude/skills`.
+4. **Sub-agents run in the foreground**, and workflows, background commands and scheduled prompts are off. A message sent during an investigation is read after the running sub-agents finish.
 
 ### Upgrading from an unauthenticated simple-mode build
 

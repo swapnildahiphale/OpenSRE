@@ -65,7 +65,9 @@ The investigation engine is `InteractiveAgentSession` in `sre-agent/agent.py`. I
 
 ### Background subagents
 
-Subagents started with `run_in_background` emit `TaskStartedMessage` / `TaskNotificationMessage` on the SDK stream. While tasks are outstanding:
+Background work is switched off in the CLI: the report of a background subagent would reach the model without the label for untrusted content. Subagents run in the foreground, and several in one answer still run in parallel. A queued message waits until they finish.
+
+The session still handles `TaskStartedMessage` / `TaskNotificationMessage` on the SDK stream. While tasks are outstanding:
 
 - Interim root text is emitted as `thought` events.
 - Clients receive `background_waiting` with pending task IDs.

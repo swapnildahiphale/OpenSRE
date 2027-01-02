@@ -37,12 +37,18 @@ Each agent in your team config supports:
 - **`enabled`** (bool): Whether this agent is active
 - **`description`** (str): Routing hint the SDK uses to select this sub-agent
 - **`prompt.system`** (str): Agent's system prompt defining its role and behavior
-- **`tools.enabled`** (list): Allowed tools (`["*"]` for all)
-- **`tools.disabled`** (list): Tools to exclude from enabled set. Every call is checked: a call to an excluded tool is refused. Agents not listed in the team config, such as built-in ones, get the root agent's tools
+- **`tools.enabled`** (list): The only tools the agent may use (default `["*"]`, all; `[]` means none). Names ignore case and can end in `*`; `mcp__<server>` covers a whole server. Unknown names grant nothing and are logged <!-- pragma: allowlist secret -->
+- **`tools.disabled`** (list): Tools the agent may not use, even if `enabled` lists them
+- **`tools.<name>`** (bool): Short form of the two lists, which the web console writes. With only `false` entries, every other tool stays on
 - **`model.name`** (str): Model to use for this agent, or `"inherit"` for the root model
 - **`max_turns`** (int): Maximum conversation turns (prevents infinite loops)
 - **`sub_agents`** (object): Allowed child agents `{agent_name: bool}` for routing enforcement
 - **`skills`** (object): Per-agent skill enable/disable overrides
+
+Tool settings are enforced on every call. A sub-agent, including the built-in ones
+such as `general-purpose`, can use only the tools that its own settings and those of
+every agent above it permit, so the root agent needs every tool that its sub-agents
+need. A team-level `tools` map (`{"Bash": false}`) switches a tool off for all agents.
 
 Only `model.name` is expressible through the Claude Agent SDK — sampling
 parameters (`temperature`, `top_p`) and response limits (`max_tokens`) have
@@ -126,7 +132,7 @@ All sessions share one OS user, so simple mode supports one team per deployment.
 
 ### Untrusted content
 
-Tool output, files and recalled memory reach the model labelled as untrusted data (`untrusted_content.py`), and `tool_policy.py` refuses the tools a team switched off. The session loads its skills from the shipped copy (`skill_files.py`) and ignores `CLAUDE.md`, `.claude/settings.json`, `.mcp.json` and skills in the workspace. See [SECURITY.md](../SECURITY.md#untrusted-content) for what this does and does not prevent.
+Tool output, files and recalled memory reach the model labelled as untrusted data (`untrusted_content.py`), and `tool_policy.py` refuses the tools that the settings of the team, the agent or an agent above it switch off. The session loads its skills from the shipped copy (`skill_files.py`) and ignores `CLAUDE.md`, `.claude/settings.json`, `.mcp.json` and skills in the workspace. See [SECURITY.md](../SECURITY.md#untrusted-content) for what this does and does not prevent.
 
 A new skill script needs no extra work: everything it prints is labelled. Code that puts stored or fetched text into a prompt itself must use `wrap_untrusted()`.
 
