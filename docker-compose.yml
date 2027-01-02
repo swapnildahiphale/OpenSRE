@@ -76,6 +76,9 @@ services:
       ENV_FILE_PATH: /repo/.env  # Path to .env file for write-back
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:?run make dev to generate it}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?run make dev to generate it}
+      # Starts MCP servers inside this container. See SECURITY.md before enabling.
+      MCP_PREVIEW_ENABLED: ${MCP_PREVIEW_ENABLED:-false}
+      MCP_PREVIEW_ALLOWED_COMMANDS: ${MCP_PREVIEW_ALLOWED_COMMANDS-npx,uvx}
     ports:
       - "127.0.0.1:8081:8080"
     volumes:

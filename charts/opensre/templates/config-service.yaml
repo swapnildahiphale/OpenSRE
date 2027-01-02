@@ -102,6 +102,7 @@ spec:
               value: {{ default "admin:*" .Values.services.configService.adminPermissionsDefault | quote }}
             - name: DEFAULT_ORG_ID
               value: {{ .Values.global.configService.orgId | quote }}
+{{- include "opensre.mcpPreviewEnv" . | nindent 12 }}
             {{- if .Values.services.configService.requireSignedCredentialReads }}
             - name: INTERNAL_CREDENTIALS_REQUIRE_SIGNED_TOKEN
               value: "1"
@@ -180,6 +181,7 @@ spec:
           env:
             - name: DEFAULT_ORG_ID
               value: {{ .Values.global.configService.orgId | quote }}
+{{- include "opensre.mcpPreviewEnv" . | nindent 12 }}
             {{- if .Values.services.configService.requireSignedCredentialReads }}
             - name: INTERNAL_CREDENTIALS_REQUIRE_SIGNED_TOKEN
               value: "1"

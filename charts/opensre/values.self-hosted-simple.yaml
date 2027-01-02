@@ -66,6 +66,8 @@ services:
     image: swapnildahiphale/opensre-config-service:v1.2.8
     adminAuthMode: token
     teamAuthMode: token
+    mcpPreview:
+      enabled: false  # see SECURITY.md before turning it on
     migrations:
       hookEnabled: false  # embedded Postgres: hook Job runs before DB pod exists; initContainer migrates instead
       enabled: true
