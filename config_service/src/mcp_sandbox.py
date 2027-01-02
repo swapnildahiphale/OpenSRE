@@ -5,7 +5,8 @@
 A clean environment is not enough: the server has the same user as config-service,
 which can read /proc/<config-service>/environ and mounted secret files, and can signal
 config-service. Landlock stops that. A seccomp filter stops changes to the limits and
-priority of other processes. If either is missing the command is not started.
+priority of other processes, and kernel objects that would outlive the server. If either
+is missing the command is not started.
 
 Neither stops chmod on files this user owns, so the caller has to make sure that no such
 file matters (see mcp_preview.py).
@@ -51,10 +52,26 @@ _PR_SET_NO_NEW_PRIVS = 38
 _PR_SET_CHILD_SUBREAPER = 36
 _PR_SET_SECCOMP, _SECCOMP_MODE_FILTER = 22, 2
 
-# machine: (audit architecture, prlimit64, calls that change the priority of any process)
+# machine: (audit architecture, prlimit64, calls to refuse)
 _SYSCALLS = {
-    "x86_64": (0xC000003E, 302, (141, 142, 144, 203, 251, 314)),
-    "aarch64": (0xC00000B7, 261, (140, 118, 119, 122, 30, 274)),
+    "x86_64": (
+        0xC000003E,
+        302,
+        (
+            *(141, 142, 144, 203, 251, 314),  # priority and scheduling of any process
+            *(29, 30, 31, 64, 65, 66, 220, 68, 69, 70, 71),  # System V shm, sem, msg
+            *(240, 241, 248, 249, 250),  # mq_open, mq_unlink, kernel keyrings
+        ),
+    ),
+    "aarch64": (
+        0xC00000B7,
+        261,
+        (
+            *(140, 118, 119, 122, 30, 274),
+            *(194, 195, 196, 190, 191, 192, 193, 186, 187, 188, 189),
+            *(180, 181, 217, 218, 219),
+        ),
+    ),
 }
 
 _libc = ctypes.CDLL(None, use_errno=True)  # pragma: allowlist secret
@@ -103,15 +120,19 @@ def _landlock(rules: list[tuple[str, int]], filesystem: int, scope: int) -> None
     os.close(ruleset)
 
 
-def _protect_other_processes() -> None:
-    """Refuse (EPERM) changes to another process's limits, and to any priority."""
-    architecture, prlimit64, priority_calls = _SYSCALLS[platform.machine()]
+def _filter_system_calls() -> None:
+    """Refuse (EPERM) what Landlock does not cover.
+
+    That is changing another process's limits or any priority, and shared memory, queues,
+    semaphores and keys: they have no owner process, so killing the server leaves them.
+    """
+    architecture, prlimit64, refused_calls = _SYSCALLS[platform.machine()]
     load, equal, at_least, done = 0x20, 0x15, 0x35, 0x06
     number, arch, first_argument = 0, 4, 16
     allow, refuse = 0x7FFF0000, 0x00050001
 
     # (operation, value, instructions to skip if the comparison holds, and if not)
-    checks = [(equal, call, None, 0) for call in priority_calls]
+    checks = [(equal, call, None, 0) for call in refused_calls]
     program = [
         (load, arch, 0, 0),
         (equal, architecture, 0, None),
@@ -141,7 +162,7 @@ def confine(workdir: str) -> None:
     rules += [(path, _READ_FILE | _WRITE_FILE) for path in _DEVICES]
     rules.append((workdir, _EVERY_RIGHT))
     _landlock(rules, _EVERY_RIGHT, _SCOPE_ABSTRACT_SOCKETS | _SCOPE_SIGNALS)
-    _protect_other_processes()
+    _filter_system_calls()
 
 
 def _limit_resources() -> None:

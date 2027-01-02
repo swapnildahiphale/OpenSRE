@@ -305,6 +305,29 @@ def test_refused_when_a_server_could_chmod_files_that_matter(ctx, monkeypatch, n
     assert mcp_preview.unavailable_reason() is None
 
 
+# Kernel objects that stay when their creator is gone, and could fill up or be shared.
+LASTING = """
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=1)
+made = []
+for name, call in {
+    "shm": lambda: libc.shmget(0, 4096, 0o1600),
+    "msg": lambda: libc.msgget(0, 0o1600),
+    "sem": lambda: libc.semget(0, 1, 0o1600),
+    "mq": lambda: libc.mq_open(b"/preview-test", os.O_CREAT | os.O_RDWR, 0o600, None),
+}.items():
+    ctypes.set_errno(0)
+    if call() >= 0 or ctypes.get_errno() != 1:
+        made.append(name)
+sys.exit(f"made={made}")
+"""
+
+
+@needs_landlock
+def test_server_cannot_create_objects_that_outlive_it(enabled):
+    assert "made=[]" in run("-c", LASTING)["error_details"]
+
+
 def test_nothing_starts_without_landlock(tmp_path):
     marker = tmp_path / "ran"
     code = "from src import mcp_sandbox as s; s.landlock_abi = lambda: 5; s.main()"
