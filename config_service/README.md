@@ -62,6 +62,8 @@ curl -X POST "$CONFIG_SERVICE_URL/api/v1/team/mcp-servers/preview" \
   -d '{"name": "time", "command": "uvx", "args": ["mcp-server-time"]}'
 ```
 
+`MCP_PREVIEW_ENABLED` accepts `true`, `yes`, `on` and `1`; anything else is off. Docker Compose also reads it, and accepts only `true`/`false`, `yes`/`no` and `on`/`off`. `make` and `scripts/dev-secrets.py` translate `1` and `0`, and name the variable if the value is neither on nor off.  <!-- pragma: allowlist secret -->
+
 The service user must not own any file on a writable mount, or preview is refused (501). In the image it owns nothing. Mount your own files, such as certificates in `/home/appuser/.postgresql`, read-only or owned by root. Temporary files belong in `/scratch` (`TMPDIR`).
 
 Pass API keys in `env_vars`, not in `args`: arguments show up in process lists.

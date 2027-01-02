@@ -81,6 +81,35 @@ def test_command_does_not_see_published_shell_values(tmp_path):
     assert "OTHER=kept" in out and "JWT_SECRET" not in out
 
 
+@pytest.mark.parametrize(
+    "env_file, shell, seen",
+    [
+        ("", None, "off"),
+        ("MCP_PREVIEW_ENABLED=1", None, "on"),
+        ("MCP_PREVIEW_ENABLED='YES'  # note", None, "on"),
+        ("MCP_PREVIEW_ENABLED=1\nMCP_PREVIEW_ENABLED=0", None, "off"),
+        ("MCP_PREVIEW_ENABLED=1", "no", "off"),
+        ("MCP_PREVIEW_ENABLED=0", "on", "on"),
+        ("MCP_PREVIEW_ENABLED=maybe", None, None),
+    ],
+)
+def test_preview_switch_is_passed_on_as_compose_accepts_it(
+    tmp_path, monkeypatch, env_file, shell, seen
+):
+    monkeypatch.delenv(dev_secrets.SWITCH, raising=False)
+    if shell is not None:
+        monkeypatch.setenv(dev_secrets.SWITCH, shell)
+    env = tmp_path / ".env"
+    env.write_text(env_file)
+    if seen is None:
+        with pytest.raises(SystemExit, match="^MCP_PREVIEW_ENABLED must be .*not 'maybe'"):
+            dev_secrets.switch_value(env)
+    else:
+        words = {"on": dev_secrets.ON[0], "off": dev_secrets.OFF[0]}
+        assert dev_secrets.switch_value(env) == words[seen]
+        assert [yaml.safe_load(word) for word in words.values()] == [1, 0]
+
+
 def test_compose_publishes_on_loopback_and_has_no_secret_defaults():  # pragma: allowlist secret  # pragma: allowlist secret
     text = (REPO / "docker-compose.yml").read_text()
     for name, service in yaml.safe_load(text)["services"].items():
