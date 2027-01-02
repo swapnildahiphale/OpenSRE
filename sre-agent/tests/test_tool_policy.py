@@ -264,6 +264,7 @@ def session(**kwargs):
     made = InteractiveAgentSession.__new__(InteractiveAgentSession)
     made._cwd, made.resume, made.scope = "/tmp", None, None
     made._skills_plugin = type("NoPlugin", (), {"is_dir": lambda self: False})()
+    made._disabled_skills = []
     made._can_use_tool_handler = None
     made.team_config = TeamConfig(**kwargs)
     made._agent_registry, made._open_dispatches = {}, []

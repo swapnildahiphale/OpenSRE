@@ -1,9 +1,10 @@
 """The skills the platform ships: what a session loads and which files are trusted."""
 
-import filecmp
 import logging
 import shutil
+from functools import lru_cache
 from pathlib import Path
+from typing import Any, Collection
 
 import yaml
 
@@ -23,8 +24,8 @@ def shipped_claude_dir() -> Path:
 def refresh_workspace_skills(workspace: Path) -> Path:
     """Replace the workspace's ``.claude`` with the shipped one.
 
-    The agent's shell can write to the workspace, and a resumed session loads its skills
-    from there again.
+    Skills name their scripts and guides by a path in the workspace. The instructions
+    themselves come from the shipped copy, because the agent's shell can write to this one.
     """
     target = workspace / ".claude"
     if target.is_symlink() or target.is_file():
@@ -37,28 +38,50 @@ def refresh_workspace_skills(workspace: Path) -> Path:
     return target
 
 
-def is_shipped_skill_file(path: str, cwd: str) -> bool:
-    """Whether ``path`` is a skill file with exactly the shipped content."""
-    source = shipped_claude_dir().resolve() / "skills"
+@lru_cache
+def shipped_skill_texts(claude_dir: Path) -> dict[Path, str]:
+    """The text of each shipped skill file, by its path below ``skills``.
+
+    The first session loads it, so before any agent has a shell that could change a file.
+    """
+    root = claude_dir / "skills"
+    texts = {}
+    for file in root.rglob("*"):
+        if file.is_file():
+            try:
+                texts[file.relative_to(root)] = file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                logger.warning("%s cannot be read, so its content is not trusted", file)
+    return texts
+
+
+def is_shipped_skill_text(path: str, cwd: str, response: Any) -> bool:
+    """Whether the Read tool returned exactly the shipped content of the skill file ``path``.
+
+    The file may have changed since, so only the returned text counts.
+    """
+    source = shipped_claude_dir()
     resolved = Path(cwd, path).resolve()
-    for root in (Path(cwd).resolve() / ".claude" / "skills", source):
+    for root in (Path(cwd).resolve() / ".claude" / "skills", source.resolve() / "skills"):
         if resolved.is_relative_to(root):
-            original = source / resolved.relative_to(root)
-            return (
-                resolved.is_file()
-                and original.is_file()
-                and filecmp.cmp(resolved, original, shallow=False)
-            )
+            shipped = shipped_skill_texts(source).get(resolved.relative_to(root))
+            file = response.get("file") if isinstance(response, dict) else None
+            if shipped is None or not isinstance(file, dict):
+                return False
+            start, count = file.get("startLine"), file.get("numLines")
+            if type(start) is not int or type(count) is not int or start < 1 or count < 1:
+                return False
+            lines = shipped.split("\n")[start - 1 : start - 1 + count]
+            return file.get("content") == "\n".join(lines)
     return False
 
 
-def skills_prompt(claude_dir: Path) -> str:
-    """The list of skills for a system prompt.
-
-    Call it before the session starts: the agent's shell can write to ``claude_dir`` later.
-    """
+def skills_prompt(claude_dir: Path, disabled: Collection[str] = ()) -> str:
+    """The list of skills for a system prompt, without the folders in ``disabled``."""
     lines = []
     for file in sorted((claude_dir / "skills").glob("*/SKILL.md")):
+        if file.parent.name in disabled:
+            continue
         try:
             header = yaml.safe_load(file.read_text(encoding="utf-8").split("---", 2)[1])
             description = " ".join(str(header["description"]).split())

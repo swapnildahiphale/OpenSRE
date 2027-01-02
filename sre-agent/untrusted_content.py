@@ -8,7 +8,7 @@ tell that text from its instructions. They do not enforce anything by themselves
 
 import re
 import secrets
-from typing import Callable, Optional
+from typing import Callable, Collection, Optional
 
 # Tags that this platform or the Claude CLI uses to mark trusted or delimited text. The
 # possessive quantifier matters: with "\s*", "<" and many spaces take quadratic time.
@@ -102,6 +102,17 @@ def wrap_untrusted(text: str, source: str, limit: Optional[int] = None) -> str:
 def escape_mentions(text: str) -> str:
     """Keep the CLI from expanding ``@path`` in a prompt. Mail addresses do not change."""
     return _MENTION.sub(r"\1\\@", text)
+
+
+def escape_skill_commands(text: str, skills: Collection[str]) -> str:
+    """Keep the CLI from loading these skills for ``/skill`` or ``/opensre:skill`` in a prompt.
+
+    One prompt can load several, so this looks at every word.
+    """
+    if not skills:
+        return text
+    names = "|".join(map(re.escape, skills))
+    return re.sub(rf"(?<!\S)/(?=(?:[\w-]+:)?(?:{names})(?!\S))", r"\/", text)
 
 
 def untrusted_note(tool_name: str) -> str:

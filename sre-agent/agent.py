@@ -76,9 +76,10 @@ from message_queue import MESSAGE_QUEUE_DEBOUNCE_SECONDS, format_merged_messages
 from runtime_secrets import get_secret, positive_number
 from skill_files import (
     SKILL_PREFIX,
-    is_shipped_skill_file,
+    is_shipped_skill_text,
     refresh_workspace_skills,
     shipped_claude_dir,
+    shipped_skill_texts,
     skills_prompt,
 )
 from tool_output_sanitize import sanitize_tool_end_payload
@@ -88,6 +89,7 @@ from untrusted_content import (
     SUMMARY_NOTE,
     UNTRUSTED_CONTENT_POLICY,
     escape_mentions,
+    escape_skill_commands,
     label_tool_output,
     untrusted_note,
     withhold_tool_output,
@@ -1178,13 +1180,16 @@ class InteractiveAgentSession:
         self._can_use_tool_handler = can_use_tool_handler
 
         # Build options for streaming input mode
+        self._skills_plugin = shipped_claude_dir()
+        # Loaded now, before the agent has a shell.
+        shipped_skill_texts(self._skills_plugin)
+        self._disabled_skills: list[str] = []
         # Determine working directory based on mode
         # - Sandbox mode: Use /app (each sandbox is isolated, has .claude/ skills)
         # - Simple mode: Use per-thread workspace for session persistence
         if os.path.exists("/workspace"):
             # Sandbox mode - use canonical /app directory where .claude/ lives
             cwd = "/app"
-            self._skills_plugin = shipped_claude_dir()
         else:
             # Simple mode - use per-thread workspace for multi-turn conversations
             if scope is not None:
@@ -1195,11 +1200,10 @@ class InteractiveAgentSession:
             os.makedirs(thread_workspace, mode=0o700, exist_ok=True)  # pragma: allowlist secret
 
             thread_claude_dir = refresh_workspace_skills(Path(thread_workspace))
-            self._skills_plugin = thread_claude_dir
 
             # Skills filtering (team-level): delete disabled skill dirs from
-            # this session's copy BEFORE the SDK scans it. Never touches the
-            # shipped source. Resolution: env > team config.
+            # this session's copy. Never touches the shipped source, so
+            # _build_options denies these skills. Resolution: env > team config.
             if self.team_config:
                 from config import (
                     build_skill_name_map,
@@ -1218,6 +1222,7 @@ class InteractiveAgentSession:
                 removed = remove_disabled_skill_dirs(
                     workspace_skills_dir, enabled, name_map
                 )
+                self._disabled_skills = removed
                 if removed:
                     print(
                         f"🧹 [AGENT] Skills filtered out {len(removed)}: {', '.join(removed)}"
@@ -1240,7 +1245,9 @@ class InteractiveAgentSession:
         root_config = None
         self._tool_policy = ToolPolicy(None, None, [])
         self._skills_list = (
-            skills_prompt(self._skills_plugin) if self._skills_plugin.is_dir() else ""
+            skills_prompt(self._skills_plugin, self._disabled_skills)
+            if self._skills_plugin.is_dir()
+            else ""
         )
         if self.team_config:
             from config import (
@@ -1333,6 +1340,11 @@ class InteractiveAgentSession:
                 "ScheduleWakeup",
                 "EnterPlanMode",
                 "ExitPlanMode",
+                *(
+                    f"Skill({prefix}{name})"
+                    for name in self._disabled_skills
+                    for prefix in ("", SKILL_PREFIX)
+                ),
             ],
             settings=json.dumps(CLI_SETTINGS_FILE),
             allowed_tools=allowed_tools,
@@ -1340,9 +1352,8 @@ class InteractiveAgentSession:
             can_use_tool=self._can_use_tool_handler,
             include_partial_messages=True,  # Needed to get parent_tool_use_id for subagent tracking
             # Enables the Skill tool + auto-allows it (replaces deprecated "Skill"
-            # in allowed_tools). "all" is correct, not a widening: team-level
-            # filtering already deleted disabled skill dirs from the thread
-            # workspace above, so "all" only enables what's left on disk.
+            # in allowed_tools). "all" is correct, not a widening: disallowed_tools
+            # above denies the skills that the team disabled.
             skills="all",
             agents=subagents,
             hooks={
@@ -1704,7 +1715,7 @@ class InteractiveAgentSession:
         try:
             self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
             path = str((input_data.get("tool_input") or {}).get("file_path") or "")
-            if tool_name == "Read" and is_shipped_skill_file(path, self._cwd):
+            if tool_name == "Read" and is_shipped_skill_text(path, self._cwd, response):
                 return {}
             # In a thread, so that a large output does not hold up other sessions.
             async with asyncio.timeout(LABEL_TIMEOUT_SECONDS):
@@ -1757,16 +1768,19 @@ class InteractiveAgentSession:
     async def _async_after_compaction(self, input_data, tool_use_id, context):
         return _hook_output("SessionStart", {"additionalContext": SUMMARY_NOTE})
 
+    def _escape_prompt(self, text: str) -> str:
+        return escape_skill_commands(escape_mentions(text), self._disabled_skills)
+
     def _build_user_yield(self, content):
         """Return SDK user message dict for the streaming input generator.
 
         Every prompt passes here: from users, chat bots, alerts and queued messages.
         """
         if isinstance(content, str):
-            content = escape_mentions(content)
+            content = self._escape_prompt(content)
         else:
             content = [
-                {**block, "text": escape_mentions(block["text"])}
+                {**block, "text": self._escape_prompt(block["text"])}
                 if block["type"] == "text"
                 else block
                 for block in content

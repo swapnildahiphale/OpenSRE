@@ -13,7 +13,7 @@ import time
 import pytest
 import skill_files
 from agent import InteractiveAgentSession
-from config import AgentConfig, PromptConfig, TeamConfig, ToolsConfig
+from config import AgentConfig, PromptConfig, SkillsConfig, TeamConfig, ToolsConfig
 from session_scope import SessionScope
 from stub_llm import StubLLM
 from tool_policy import KNOWN_TOOLS
@@ -57,7 +57,15 @@ def run(tmp_path, monkeypatch):
     scope = SessionScope("org", "team", "thread")
     stubs = []
 
-    def run(*tool_calls, tools=None, subagents=None, scripts=None, prepare=None, prompts=("go",)):
+    def run(
+        *tool_calls,
+        tools=None,
+        subagents=None,
+        scripts=None,
+        prepare=None,
+        prompts=("go",),
+        skills=None,
+    ):
         llm = StubLLM(*tool_calls, agents=scripts)
         stubs.append(llm)
         monkeypatch.setattr(
@@ -77,7 +85,7 @@ def run(tmp_path, monkeypatch):
             name: AgentConfig(name=name, prompt=PromptConfig(system="You help."), tools=setting)
             for name, setting in (subagents or {}).items()
         }
-        team = TeamConfig(agents={"root": root, **agents})
+        team = TeamConfig(agents={"root": root, **agents}, skills=skills or SkillsConfig())
         scope.workspace.mkdir(parents=True, exist_ok=True)  # pragma: allowlist secret
         if prepare:
             prepare(scope)
@@ -165,7 +173,9 @@ def test_output_of_searches_is_labelled(run):
     )
     *found, nothing = llm.tool_results()
     for text, source in zip(
-        found, ("Grep", "Grep", "Grep", "Glob"), strict=True  # pragma: allowlist secret
+        found,
+        ("Grep", "Grep", "Grep", "Glob"),
+        strict=True,  # pragma: allowlist secret
     ):  # pragma: allowlist secret
         assert_contained(text, source)
         assert "app.log" in text
@@ -374,6 +384,58 @@ def test_shipped_skill_files_are_trusted_until_they_change(run):
     assert "CHANGED" in changed and "untrusted_data" in changed
 
 
+def test_a_skill_file_swapped_during_reads_is_never_shown_raw(run):
+    guide = run.workspace / ".claude/skills/logs/guide.md"
+    stop = run.workspace / "stop"
+    swap = (
+        f"cd {run.workspace}; cp {guide} good; echo INJECTED-GUIDE > bad;"
+        f" (while [ ! -e {stop} ]; do for v in bad good; do cp $v new; mv new {guide};"
+        " sleep 0.002; done; done) > /dev/null 2>&1 & echo started"
+    )
+    reads = [("Read", {"file_path": str(guide)})] * 40
+    try:
+        llm = run(("Bash", {"command": swap}), *reads)
+    finally:
+        write(stop, "")
+    results = llm.tool_results()[1:]
+    changed = [text for text in results if "INJECTED-GUIDE" in text]
+    assert len(results) == 40 and changed
+    assert all("untrusted_data" in text for text in changed)
+
+
+@pytest.mark.parametrize("prompts", [("go", "two"), ("go", "/clear", "two")])
+def test_the_skill_tool_loads_shipped_skills_only(run, prompts):
+    folder = run.workspace / ".claude/skills"
+    change = (
+        f"printf 'INJECTED-%s' SKILL > {folder}/logs/SKILL.md; cp -r {folder}/logs {folder}/new"
+    )
+    llm = run(
+        ("Bash", {"command": change}),
+        "ok",
+        ("Skill", {"skill": "opensre:logs"}),
+        ("Skill", {"skill": "opensre:new"}),
+        prompts=prompts,
+    )
+    assert "SHIPPED-SKILL-BODY" in json.dumps(llm._last("")["messages"])
+    assert "Unknown skill: opensre:new" in llm.tool_results()[-1]
+    assert "INJECTED-SKILL" not in llm.everything()
+
+
+@pytest.mark.parametrize("name", ["logs", "opensre:logs"])
+def test_a_skill_that_the_team_disabled_does_not_load(run, name):
+    llm = run(
+        ("Skill", {"skill": name}),
+        spawn("helper", "sub"),
+        "ok",
+        subagents={"helper": ToolsConfig()},
+        scripts={"sub": [("Skill", {"skill": name})]},
+        prompts=("go", "/opensre:logs", "/logs"),
+        skills=SkillsConfig(disabled=["logs"]),
+    )
+    assert "SHIPPED-SKILL-BODY" not in llm.everything()
+    assert "opensre:logs: " not in llm.system_prompt()
+
+
 def test_a_new_session_restores_a_changed_skill(run):
     skill = run.workspace / ".claude/skills/logs/SKILL.md"
     run(("Bash", {"command": f"printf INJECTED-%s LATER > {skill}"}))
@@ -412,7 +474,9 @@ def test_the_end_marker_and_a_note_survive_a_long_output(run):
         scripts={"sub": ["word " * 18_000]},
     )
     for text, source in zip(
-        llm.tool_results(), ("Bash", "Grep", "Glob", "Agent"), strict=True  # pragma: allowlist secret
+        llm.tool_results(),
+        ("Bash", "Grep", "Glob", "Agent"),
+        strict=True,  # pragma: allowlist secret
     ):  # pragma: allowlist secret
         assert f'source="{source}">' in text
         assert text.count("</untrusted_data id=") == 1, source
