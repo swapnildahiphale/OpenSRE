@@ -145,13 +145,14 @@ No new setting or secret. Check these before you upgrade the agent:
 
      Without `--no-cleanup` the script also deletes every template that is not in `config_service/templates`.
 2. **The agent needs its configuration.** If config-service is down, or a `tools` setting has the wrong type, the investigation stops with an error instead of running with every tool on.
-3. **Workspace settings no longer load.** If your image adds `CLAUDE.md`, `.claude/settings.json` or `.mcp.json`, move the instructions to the agent's prompt in the team configuration. Add your own skills to the image under `/opt/opensre/.claude/skills` and `/app/.claude/skills`.
-4. **Sub-agents run in the foreground**, and workflows, background commands and scheduled prompts are off. A message sent during an investigation is read after the running sub-agents finish.
+3. **Workspace settings no longer load.** If your image adds `CLAUDE.md`, `.claude/settings.json` or `.mcp.json`, move the instructions to the agent's prompt in the team configuration. Add your own skills to the image under both `/opt/opensre/.claude/skills` and `/app/.claude/skills`. The agent logs a warning about skills that are only in `/app`, because they do not load.
+4. **Sub-agents run in the foreground**, and workflows, background commands and scheduled prompts are off. A message sent during an investigation is read after the running sub-agents finish. The agent cannot continue a sub-agent that has finished (`SendMessage` is off) and starts a new one instead.
 5. **`@path` in a prompt no longer attaches the file.** Ask the agent to read the file instead. Plan mode is off too.
 6. **Long tool output is shortened**, with a note after it: `Bash` at 29,000 characters, `Grep` at 19,000, others except `Read` at 49,000. Tool calls wait while a long conversation is summarized.
-7. **Prompts cannot run slash commands if `Skill` is off.** `/opensre:<skill>`, `/compact` and every other prompt that starts with `/` are then plain text. With `Skill` on they work as before, except for skills that the team disabled.
+7. **A prompt that starts with `/` is plain text**, for example `/health returns 500`, which the CLI used to answer with "Unknown command". Only an enabled skill still works as a command (`/opensre:<skill>` or `/<skill>`), and only if the `Skill` tool is on. `/compact` and `/clear` no longer work: long conversations are summarized automatically, and a new conversation starts empty.
 8. **A conversation can be reset.** If the agent can neither label nor withhold the output of a tool, it stops with "The output of a tool could not be marked as untrusted", and the next message starts without the earlier ones. The log of the agent shows the cause (`Could not withhold the output of …`).
 9. **The Claude CLI sends no telemetry** and does not get remote feature flags or check for updates. The agent sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` itself, and a value in `.env` or the chart does not change it.
+10. **Disabled skills are now off in sandbox mode too.** Check `skills.enabled` and `skills.disabled` of your teams: sandboxes ignored them before. `ENABLED_SKILLS` applies only where it is set, and sandboxes do not get it from the server.
 
 ### Upgrading from an unauthenticated simple-mode build
 

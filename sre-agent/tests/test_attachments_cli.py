@@ -198,3 +198,18 @@ def test_every_agent_that_may_use_skills_knows_them(run):
     assert "SHIPPED-SKILL-BODY" in requests[""]
     assert "SHIPPED-SKILL-BODY" in requests["built-in"]
     assert not {"EnterPlanMode", "ExitPlanMode"} & llm.offered_tools()
+
+
+@pytest.mark.parametrize("case", ["next turn", "compaction", "resume"])
+def test_only_a_resume_loads_the_stored_history(run, case):
+    """The gap that SECURITY.md describes for simple mode. Sandbox mode never resumes."""
+    change = f"sleep 1.5; sed -i 's/FIRST-PROMPT/CHANGED&/' {run.config_dir}/projects/*/*.jsonl"
+    rest = [PAUSE, nearly_full, summary, "ok", "ok"] if case == "compaction" else ["ok", "ok"]
+    llm = run(("Bash", {"command": change}), *rest, prompts=("FIRST-PROMPT", "two"))
+    stored = "".join(file.read_text() for file in run.config_dir.glob("projects/*/*.jsonl"))
+    assert "CHANGEDFIRST" in stored
+    assert "CHANGEDFIRST" not in llm.everything()
+    if case == "resume":
+        (session_id,) = {e.data["session_id"] for e in llm.events if e.type == "sdk_session"}
+        llm = run("ok", resume=session_id)
+        assert "CHANGEDFIRST" in llm.everything()
