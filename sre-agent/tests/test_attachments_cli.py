@@ -98,7 +98,10 @@ def test_files_are_not_attached_after_a_sub_agent_compacts(run):
 
 def test_a_plan_written_by_the_shell_is_not_attached(run):
     plant = (
+        # The CLI writes its transcript with a delay.
+        "for try in $(seq 50); do "
         f'slug=$(grep -rhoE \'"slug":"[^"]+\' {run.config_dir}/projects | head -1 | cut -d\'"\' -f4);'
+        ' [ -n "$slug" ] && break; sleep 0.2; done;'
         f" mkdir -p {run.config_dir}/plans;"
         f' cp {run.workspace}/payload.txt "{run.config_dir}/plans/$slug.md"; echo "slug=[$slug]"'
     )
