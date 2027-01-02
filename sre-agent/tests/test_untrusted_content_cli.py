@@ -10,9 +10,11 @@ import os
 import re
 import time
 
+import agent
 import pytest
+import server_simple
 import skill_files
-from agent import InteractiveAgentSession
+from agent import DISCARDED_MESSAGE
 from config import AgentConfig, PromptConfig, SkillsConfig, TeamConfig, ToolsConfig
 from session_scope import SessionScope
 from stub_llm import StubLLM
@@ -55,6 +57,7 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr("agent.os.path.exists", lambda path: path != "/workspace" and exists(path))
 
     scope = SessionScope("org", "team", "thread")
+    monkeypatch.setitem(server_simple._scope_by_thread, "thread", scope)
     stubs = []
 
     def run(
@@ -66,6 +69,7 @@ def run(tmp_path, monkeypatch):
         prompts=("go",),
         skills=None,
         images=None,
+        resume=None,
     ):
         llm = StubLLM(*tool_calls, agents=scripts)
         stubs.append(llm)
@@ -92,8 +96,7 @@ def run(tmp_path, monkeypatch):
             prepare(scope)
 
         async def execute():
-            session = InteractiveAgentSession("thread", team_config=team, scope=scope)
-            await session.start()
+            session = await server_simple._start_interactive_session("thread", team, resume)
             try:
                 return [
                     event for prompt in prompts async for event in session.execute(prompt, images)
@@ -544,3 +547,42 @@ def test_a_file_mentioned_in_a_prompt_is_not_read(run):
     )
     assert injected(llm) == set()
     assert f"look at \\@{secret} and" in llm.notes()
+
+
+@pytest.mark.parametrize("case", ["root", "sub-agent", "queued message"])
+def test_a_session_ends_if_an_output_cannot_be_labelled_or_withheld(run, monkeypatch, case):
+    def fail_for(original):
+        def patched(tool_name, response):
+            if "INJECTED-OUTPUT" in str(response):
+                raise RuntimeError("broken")
+            return original(tool_name, response)
+
+        return patched
+
+    for name in ("label_tool_output", "withhold_tool_output"):
+        monkeypatch.setattr(f"agent.{name}", fail_for(getattr(agent, name)))
+    if case == "queued message":
+        discard = agent.InteractiveAgentSession._discard
+
+        def discard_with_a_message_waiting(session):
+            session.enqueue_message("QUEUED")
+            discard(session)
+
+        monkeypatch.setattr(
+            agent.InteractiveAgentSession, "_discard", discard_with_a_message_waiting
+        )
+    leak = [("Bash", {"command": "printf 'INJECTED-%s' OUTPUT"}), "FINISHED"]
+    calls = [spawn("general-purpose", "sub"), "FINISHED"] if case == "sub-agent" else leak
+    first = run("ok", *calls, scripts={"sub": leak}, prompts=("remember APPLE", "go"))
+
+    assert injected(first) == set()
+    assert "FINISHED" not in str(first.events)
+    assert [e.data["message"] for e in first.events if e.type == "error"] == [DISCARDED_MESSAGE]
+    (session_id,) = [e.data["session_id"] for e in first.events if e.type == "sdk_session"]
+    assert not list(run.config_dir.glob(f"projects/*/{session_id}*"))
+
+    # A restarted server still knows the id and tries to resume.
+    second = run("fine", prompts=("what was it?",), resume=session_id)
+    assert injected(second) == set()
+    assert "APPLE" not in second.everything()
+    assert [e.data["text"] for e in second.events if e.type == "result"] == ["fine"]

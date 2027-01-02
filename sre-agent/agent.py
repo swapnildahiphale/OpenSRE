@@ -31,12 +31,14 @@ Observability:
 import asyncio
 import base64
 import functools
+import glob
 import json
 import logging
 import math
 import mimetypes
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import AsyncIterator
@@ -109,6 +111,12 @@ MAX_FILES_PER_MESSAGE = 10
 # something has a shorter limit of its own.
 HOOK_TIMEOUT_SECONDS = 600
 LABEL_TIMEOUT_SECONDS = 30
+
+DISCARDED_MESSAGE = (
+    "The output of a tool could not be marked as untrusted, so this conversation was "
+    "stopped and reset. The assistant no longer knows the earlier messages. Send your "
+    "request again, with the details it needs."
+)
 
 
 def _serialize_tool_output(tool_response) -> str | None:
@@ -1082,6 +1090,10 @@ class InteractiveAgentSession:
         self.client: ClaudeSDKClient | None = None
         self.is_running: bool = False
         self._was_interrupted: bool = False
+        # True after an output could not be labelled. The session cannot be used or  # pragma: allowlist secret
+        # resumed then: its owner closes it and starts one without a history.
+        self.discarded: bool = False
+        self._discarded_session_id: str | None = None
         self._pending_messages: list[str] = []
         self._message_event: asyncio.Event = asyncio.Event()
         self._input_closed: bool = False
@@ -1736,9 +1748,33 @@ class InteractiveAgentSession:
                 fields = withhold_tool_output(tool_name, response)
             except Exception:
                 logger.exception("Could not withhold the output of %s", tool_name)
+                self._discard()
                 reason = f"The output of {tool_name} could not be labelled as untrusted."
                 return {"continue_": False, "stopReason": reason}
         return _hook_output("PostToolUse", fields)
+
+    def _discard(self) -> None:
+        """End the session while the CLI waits for a hook, so before it uses the output.
+
+        It would keep the output in its history otherwise, where a later turn reads it.
+        """
+        self.discarded = True  # pragma: allowlist secret
+        self._discarded_session_id = self.session_id or self.resume
+        self.session_id = None
+        try:
+            self.client._transport._process.kill()
+        except Exception:
+            logger.exception("Could not stop the CLI at once")
+
+    def _delete_history(self) -> None:
+        """Remove what a resume would load, also after a restart of this server."""
+        config_dir = self.options.env.get("CLAUDE_CONFIG_DIR") or os.getenv(
+            "CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")
+        )
+        for path in Path(config_dir, "projects").glob(
+            f"*/{glob.escape(self._discarded_session_id)}*"
+        ):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
 
     async def _async_post_tool_use_failure(self, input_data, tool_use_id, context):
         self._tool_policy.call_ended(input_data.get("tool_use_id") or tool_use_id)
@@ -1981,6 +2017,8 @@ class InteractiveAgentSession:
                 async with asyncio.timeout(RESPONSE_TIMEOUT):
                     while True:
                         async for message in self.client.receive_messages():
+                            if self.discarded:
+                                break
                             message_count += 1
                             if self._pending_consumed_event.is_set():
                                 self._pending_consumed_event.clear()
@@ -2243,6 +2281,8 @@ class InteractiveAgentSession:
                             self._pending_consumed_event.clear()
                             yield message_queued_event(self.thread_id, pending_count=0)
 
+                        if self.discarded:
+                            raise RuntimeError("an output could not be labelled")
                         if self._was_interrupted or not self._pending_messages:
                             break
 
@@ -2301,7 +2341,9 @@ class InteractiveAgentSession:
             traceback.print_exc()
 
             # Provide user-friendly messages for known issues; default to generic
-            if "buffer size" in error_msg.lower() or "1048576" in error_msg:
+            if self.discarded:
+                error_msg = DISCARDED_MESSAGE
+            elif "buffer size" in error_msg.lower() or "1048576" in error_msg:
                 error_msg = "Subagent produced too much output (SDK buffer limit). Try a simpler task."
             elif "decode" in error_msg.lower() and "json" in error_msg.lower():
                 error_msg = (
@@ -2425,6 +2467,8 @@ class InteractiveAgentSession:
             except Exception:
                 pass  # Ignore cleanup errors
             self.client = None
+        if self._discarded_session_id:
+            self._delete_history()
         # Drop this thread's observability state so it doesn't accumulate for
         # the lifetime of a long-running server process.
         observability_end_session(self.thread_id)

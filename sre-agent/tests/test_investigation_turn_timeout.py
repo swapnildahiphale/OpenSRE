@@ -78,3 +78,60 @@ def test_turn_timeout_finalizes_run_and_emits_error(monkeypatch):
     # The hung session is stopped, and the next message resumes it in a new one.
     assert [resume for _, resume in sessions] == [None, "sess-timeout"]
     assert all(session.stopped for session, _ in sessions)
+
+
+def test_a_discarded_session_is_not_resumed(monkeypatch):
+    resumed, stubs = [], []
+
+    async def fake_start(thread_id, team_config, resume):
+        resumed.append(resume)
+        stubs.append(_StubSession())
+        return stubs[-1]
+
+    async def execute(self, prompt, images=None):
+        self.discarded, self.session_id = prompt == "bad", None
+        yield MagicMock(type="result", data={"text": prompt, "success": True})  # pragma: allowlist secret
+
+    monkeypatch.setattr(_StubSession, "execute", execute)
+    monkeypatch.setattr(server_simple, "finalize_investigation", lambda **kwargs: None)
+    monkeypatch.setattr(server_simple, "_start_interactive_session", fake_start)
+    monkeypatch.setattr(server_simple, "_create_agent_run", lambda *a, **k: None)
+
+    async def run_bg():
+        thread_id = "thread-discarded"
+        prompts, answers = asyncio.Queue(), asyncio.Queue()
+        server_simple._message_queues[thread_id] = prompts
+        server_simple._response_queues[thread_id] = answers
+        for prompt in ("good", "bad", "next"):
+            await prompts.put({"prompt": prompt})
+        await prompts.put(None)
+        await asyncio.wait_for(
+            server_simple.agent_background_task(thread_id, resume_session_id="old"), 10
+        )
+
+    asyncio.run(run_bg())
+    assert resumed == ["old", None]
+    assert all(session.stopped for session in stubs)
+
+
+def test_a_sandbox_replaces_a_discarded_session(monkeypatch):
+    import sandbox_server
+
+    class Session(_StubSession):
+        discarded = False
+
+        async def start(self):
+            pass
+
+    monkeypatch.setattr(sandbox_server, "create_agent_session", lambda *a: Session())
+    monkeypatch.setattr(sandbox_server, "_team_config_loaded", True)  # pragma: allowlist secret
+    monkeypatch.setattr(sandbox_server, "_sessions", {})
+
+    async def scenario():
+        first = await sandbox_server.get_or_create_session("t")
+        assert await sandbox_server.get_or_create_session("t") is first
+        first.discarded = True  # pragma: allowlist secret
+        second = await sandbox_server.get_or_create_session("t")
+        assert second is not first and first.stopped and not second.stopped
+
+    asyncio.run(scenario())

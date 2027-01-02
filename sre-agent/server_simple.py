@@ -1083,7 +1083,7 @@ async def agent_background_task(
                 turn_timeout + _PENDING_SLOT_SECONDS,
             )
 
-            # First message, or the previous session ended (idle, or its turn hung).
+            # First message, or the previous session ended (idle, discarded, or its turn hung).
             if session is None:
                 session = await _start_interactive_session(
                     thread_id, team_config, resume_session_id
@@ -1266,8 +1266,12 @@ async def agent_background_task(
                 )
                 # The next message starts a new session that resumes this one.
                 resume_session_id = sdk_session_id or resume_session_id
-                hung, session, scope = (session, scope), None, None
-                await _end_session(thread_id, *hung)
+            discarded = getattr(session, "discarded", False)
+            if discarded:
+                resume_session_id = None
+            if discarded or turn_deadline.expired():
+                ended, session, scope = (session, scope), None, None
+                await _end_session(thread_id, *ended)
 
             if _rid and thought_buffer:
                 await asyncio.to_thread(_flush_thoughts, _rid, thought_buffer)
