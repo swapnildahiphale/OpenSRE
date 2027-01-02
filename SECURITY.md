@@ -117,7 +117,7 @@ If you expose OpenSRE on a network (VM, VPS, cloud instance), follow these steps
 
 ## Outbound requests
 
-Some features request a URL that a user typed. They run inside your network, so OpenSRE checks where each request goes.
+Some features request a URL that a user typed. They run inside your network, so OpenSRE checks where the requests of these features go:
 
 | Feature | Service |
 |---|---|
@@ -143,7 +143,7 @@ To permit an internal host, list it in `OUTBOUND_PRIVATE_ALLOWLIST` (chart: `glo
 
 An invalid entry is logged and permits nothing. Keep the list short: everyone who can use a feature above can reach the hosts on it.
 
-**Not covered:** requests the agent itself makes, with its shell, web fetch and integration skills. Restrict those with network egress rules.
+**Not covered:** everything that is not in the first table, including the requests the agent itself makes, with its shell, web fetch and integration skills. Restrict those with network egress rules.
 
 ---
 
