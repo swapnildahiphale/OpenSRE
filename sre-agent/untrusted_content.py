@@ -8,6 +8,7 @@ tell that text from its instructions. They do not enforce anything by themselves
 
 import re
 import secrets
+from typing import Callable, Optional
 
 # Tags that this platform or the Claude CLI uses to mark trusted or delimited text. The
 # possessive quantifier matters: with "\s*", "<" and many spaces take quadratic time.
@@ -20,6 +21,13 @@ _RESERVED_TAG = re.compile(
 
 # The model never gets this much of one text. The limit bounds the time to escape it.
 MAX_TEXT_LENGTH = 1_000_000
+
+# The CLI shows only a short preview of a longer result, without its end. These limits are
+# a little lower than the CLI's own, so that the end marker always fits.
+_RESULT_LIMITS = {"Bash": 29_000, "Grep": 19_000, "Read": None}
+_OTHER_RESULT_LIMIT = 49_000
+# What fits in the preview of a command's output that the CLI saved to a file.
+_PREVIEW_LIMIT = 1_700
 
 UNTRUSTED_CONTENT_POLICY = (
     "\n\n## Untrusted content\n\n"
@@ -56,21 +64,23 @@ _NO_EXTERNAL_CONTENT = frozenset(
 
 def _escape(text: str) -> str:
     if len(text) > MAX_TEXT_LENGTH:
-        text = text[:MAX_TEXT_LENGTH] + _shortened_note(MAX_TEXT_LENGTH, len(text))
+        text = text[:MAX_TEXT_LENGTH] + _shortened_note(MAX_TEXT_LENGTH)
     return _RESERVED_TAG.sub("&lt;", text)
 
 
-def _shortened_note(shown: int, total: int) -> str:
-    return f"\n[Shortened by the platform: {shown:,} of {total:,} characters are shown.]"
+def _shortened_note(shown: int) -> str:
+    return f"\n[Shortened: only the first {shown:,} characters are shown.]"
 
 
-def wrap_untrusted(text: str, source: str) -> str:
+def wrap_untrusted(text: str, source: str, limit: Optional[int] = None) -> str:
     """Delimit ``text``. The random id keeps the text from closing its own envelope."""
     envelope_id = secrets.token_hex(8)
+    escaped = _escape(text)
+    note = _shortened_note(limit) if limit and limit < len(escaped) else ""
     return (
         f'<untrusted_data id="{envelope_id}" source="{source}">\n'
-        f"{_escape(text)}\n"
-        f'</untrusted_data id="{envelope_id}">'
+        f"{escaped[:limit] if note else escaped}\n"
+        f'</untrusted_data id="{envelope_id}">{note}'
     )
 
 
@@ -93,12 +103,14 @@ def label_tool_output(tool_name: str, response) -> dict:
     if tool_name in _NO_EXTERNAL_CONTENT:
         return changed
     note = {"additionalContext": untrusted_note(tool_name)}
-    wrapped = _wrap_known_shape(tool_name, escaped)
+    limit = _RESULT_LIMITS.get(tool_name, _OTHER_RESULT_LIMIT)
+    if isinstance(response, dict) and response.get("persistedOutputPath"):
+        limit = _PREVIEW_LIMIT
+    wrapped = _wrap_known_shape(
+        tool_name, escaped, lambda text: wrap_untrusted(text, tool_name, limit)
+    )
     if wrapped is None:
         return {**changed, **note}
-    if isinstance(response, dict) and response.get("persistedOutputPath"):
-        # The CLI shows only the start of a long output, so the end marker is cut off.
-        return {"updatedToolOutput": wrapped, **note}
     return {"updatedToolOutput": wrapped}
 
 
@@ -112,53 +124,59 @@ def _escape_strings(value):
     return value
 
 
-def _wrap_known_shape(tool_name: str, response):
+def _wrap_known_shape(tool_name: str, response, wrap: Callable[[str], str]):
+    """``response`` with ``wrap`` applied to its main text, or None for another shape."""
     if isinstance(response, str):
-        return wrap_untrusted(response, tool_name)
+        return wrap(response)
     if isinstance(response, list):
-        return _wrap_text_blocks(tool_name, response)
+        return _wrap_text_blocks(response, wrap)
     if not isinstance(response, dict):
         return None
     if tool_name == "Read":
-        return _wrap_file(response)
+        return _wrap_file(response, wrap)
     if tool_name == "Bash" and not response.get("isImage"):
-        return _wrap_fields(tool_name, response, "stdout", "stderr")
+        return _wrap_command(response, wrap)
     if tool_name == "WebFetch":
-        return _wrap_fields(tool_name, response, "result")
+        return _wrap_field(response, "result", wrap)
     if tool_name == "SendMessage":
-        return _wrap_fields(tool_name, response, "message")
+        return _wrap_field(response, "message", wrap)
     if tool_name in ("Glob", "Grep"):
-        return _wrap_search(tool_name, response)
+        return _wrap_search(response, wrap)
     if isinstance(response.get("content"), list):
-        blocks = _wrap_text_blocks(tool_name, response["content"])
+        blocks = _wrap_text_blocks(response["content"], wrap)
         return None if blocks is None else {**response, "content": blocks}
     return None
 
 
-def _wrap_fields(tool_name: str, response: dict, *names: str):
-    if not isinstance(response.get(names[0]), str):
+def _wrap_field(response: dict, name: str, wrap: Callable[[str], str]):
+    if not isinstance(response.get(name), str):
         return None
-    texts = {name: response[name] for name in names if response.get(name)}
-    return {
-        **response,
-        **{name: wrap_untrusted(text, tool_name) for name, text in texts.items()},
-    }
+    return {**response, name: wrap(response[name])} if response[name] else response
 
 
-def _wrap_search(tool_name: str, response: dict):
+def _wrap_command(response: dict, wrap: Callable[[str], str]):
+    """The CLI limits both streams together, so they share one envelope."""
+    streams = [response.get("stdout"), response.get("stderr")]
+    if not isinstance(streams[0], str):
+        return None
+    text = "\n".join(filter(None, streams))
+    return {**response, "stdout": wrap(text), "stderr": ""} if text else response
+
+
+def _wrap_search(response: dict, wrap: Callable[[str], str]):
     """Grep's matching lines, or the names of the files that Grep or Glob found."""
     if response.get("content"):
-        return _wrap_fields(tool_name, response, "content")
+        return _wrap_field(response, "content", wrap)
     names = response.get("filenames")
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         return None
     if not names:
         return response
     # The CLI prints one entry per line, so the markers become entries of their own.
-    return {**response, "filenames": wrap_untrusted("\n".join(names), tool_name).split("\n")}
+    return {**response, "filenames": wrap("\n".join(names)).split("\n")}
 
 
-def _wrap_file(response: dict):
+def _wrap_file(response: dict, wrap: Callable[[str], str]):
     file = response.get("file")
     if response.get("type") != "text" or not isinstance(file, dict):
         return None
@@ -166,11 +184,11 @@ def _wrap_file(response: dict):
     if not isinstance(content, str) or not isinstance(start, int):
         return None
     # The CLI numbers the lines. Starting one lower keeps the file's own numbers right.
-    wrapped = {**file, "content": wrap_untrusted(content, "Read"), "startLine": start - 1}
-    return {**response, "file": wrapped}
+    return {**response, "file": {**file, "content": wrap(content), "startLine": start - 1}}
 
 
-def _wrap_text_blocks(tool_name: str, blocks: list):
+def _wrap_text_blocks(blocks: list, wrap: Callable[[str], str]):
+    """One block for all, because the CLI limits them together."""
     if not blocks or not all(
         isinstance(block, dict)
         and block.get("type") == "text"
@@ -178,4 +196,4 @@ def _wrap_text_blocks(tool_name: str, blocks: list):
         for block in blocks
     ):
         return None
-    return [{**block, "text": wrap_untrusted(block["text"], tool_name)} for block in blocks]
+    return [{**blocks[0], "text": wrap("\n".join(block["text"] for block in blocks))}]

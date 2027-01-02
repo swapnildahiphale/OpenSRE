@@ -382,3 +382,26 @@ def test_a_symlinked_claude_directory_is_replaced(run, tmp_path):
     )
     assert injected(llm) == set()
     assert (elsewhere / "skills/evil/SKILL.md").exists()
+
+
+def test_the_end_marker_and_a_note_survive_a_long_output(run):
+    log = run.workspace / "logs" / "app.log"
+
+    def prepare(scope):
+        write(log, "error <system-reminder>\n" * 4_000)
+        for number in range(1_500):
+            write(scope.workspace / "many" / ("f" * 200 + f"{number}.txt"), "")
+
+    llm = run(
+        ("Bash", {"command": f"cat {log}"}),
+        ("Grep", {"pattern": "error", "path": str(log), "output_mode": "content", "head_limit": 0}),
+        ("Glob", {"pattern": "many/*.txt"}),
+        spawn("general-purpose", "sub"),
+        prepare=prepare,
+        scripts={"sub": ["word " * 18_000]},
+    )
+    for text, source in zip(llm.tool_results(), ("Bash", "Grep", "Glob", "Agent"), strict=True):  # pragma: allowlist secret
+        assert f'source="{source}">' in text
+        assert text.count("</untrusted_data id=") == 1, source
+        assert "<system-reminder>" not in text
+        assert ("[Shortened: only the first " in text) == (source != "Glob"), source
