@@ -12,7 +12,8 @@ from typing import Awaitable, Callable, Optional, Set
 
 logger = logging.getLogger(__name__)
 
-_DENY_READS = {"permissions": {"deny": ["Read(//**)"]}}
+_RULE = "Read(//**)"
+_DENY_READS = {"permissions": {"deny": [_RULE]}}
 _NO_RULE = {"permissions": None}
 
 # Shorter than the timeout of the PreToolUse hook: the CLI runs the tool after that.
@@ -20,8 +21,13 @@ MAX_WAIT_SECONDS = 300
 
 
 class CompactionGuard:
-    def __init__(self, apply_settings: Callable[[dict], Awaitable]):
+    def __init__(
+        self,
+        apply_settings: Callable[[dict], Awaitable],
+        read_settings: Callable[[], Awaitable[dict]],
+    ):
         self._apply_settings = apply_settings
+        self._read_settings = read_settings
         self._lock = asyncio.Lock()
         self._running = 0
         self._readable = asyncio.Event()
@@ -35,6 +41,10 @@ class CompactionGuard:
             self._readable.clear()
             try:
                 await self._apply_settings(_DENY_READS)
+                # The CLI can accept a request and not act on it.
+                permissions = (await self._read_settings()).get("permissions") or {}
+                if _RULE not in (permissions.get("deny") or []):
+                    raise RuntimeError("the CLI did not apply the rule")
             except Exception:
                 logger.exception("Compaction refused: could not keep files out of it")
                 if not self._running:

@@ -152,11 +152,13 @@ def test_tools_work_after_a_compaction_that_failed(run):
     assert "&lt;system-reminder>" in llm.tool_results()[-1]
 
 
-def test_a_compaction_that_cannot_keep_files_out_does_not_run(run, monkeypatch):
-    async def fail(self, settings):
-        raise OSError("no connection to the CLI")
+@pytest.mark.parametrize("error", [OSError("no connection to the CLI"), None])
+def test_a_compaction_that_cannot_keep_files_out_does_not_run(run, monkeypatch, error):
+    async def apply(self, settings):
+        if error:
+            raise error
 
-    monkeypatch.setattr("agent.InteractiveAgentSession._apply_cli_settings", fail)
+    monkeypatch.setattr("agent.InteractiveAgentSession._apply_cli_settings", apply)
     file = run.workspace / "app.log"
     llm = run(
         read(file),

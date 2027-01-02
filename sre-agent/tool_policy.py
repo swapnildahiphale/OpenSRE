@@ -63,6 +63,9 @@ CLI_SETTINGS = {
     # Jobs live in a workspace file and run as the root agent, so a sub-agent that can
     # write files could give the root a prompt.
     "CLAUDE_CODE_DISABLE_CRON": "1",
+    # Flags that its maker sets remotely could change how it behaves, and it keeps them in a
+    # file that the agent's shell can write. This also stops telemetry and update checks.
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 }
 
 # The same for features that only the settings of the CLI control.

@@ -1423,7 +1423,9 @@ class InteractiveAgentSession:
             )
 
         self.options = ClaudeAgentOptions(**options_kwargs)
-        self._compaction_guard = CompactionGuard(self._apply_cli_settings)
+        self._compaction_guard = CompactionGuard(
+            self._apply_cli_settings, self._read_cli_settings
+        )
 
     def _may_use_skills(self, agent_name: str | None = None) -> bool:
         offered = self._tool_policy.offered_tools(agent_name)
@@ -1434,6 +1436,13 @@ class InteractiveAgentSession:
         await self.client._query._send_control_request(
             {"subtype": "apply_flag_settings", "settings": settings}
         )
+
+    async def _read_cli_settings(self) -> dict:
+        """The settings that the CLI uses now, from all sources."""
+        answer = await self.client._query._send_control_request(
+            {"subtype": "get_settings"}
+        )
+        return answer["effective"]
 
     # ------------------------------------------------------------------
     # Agent registry + tool capture hooks

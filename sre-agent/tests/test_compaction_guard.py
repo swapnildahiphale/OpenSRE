@@ -15,6 +15,10 @@ def sent():
     return []
 
 
+async def applied():
+    return DENY
+
+
 @pytest.fixture
 def guard(sent, monkeypatch):
     monkeypatch.setattr(compaction_guard, "MAX_WAIT_SECONDS", 0.05)
@@ -22,7 +26,7 @@ def guard(sent, monkeypatch):
     async def apply(settings):
         sent.append(settings)
 
-    return CompactionGuard(apply)
+    return CompactionGuard(apply, applied)
 
 
 def test_without_a_compaction_nothing_waits(guard, sent):
@@ -95,7 +99,7 @@ def test_tools_stay_refused_while_reading_cannot_be_allowed(monkeypatch):
 
     async def scenario():
         nonlocal down  # pragma: allowlist secret
-        guard = CompactionGuard(apply)
+        guard = CompactionGuard(apply, applied)
         await guard.compaction_started()
         await guard.compaction_ended()
         first = await guard.refusal(None)
@@ -104,3 +108,22 @@ def test_tools_stay_refused_while_reading_cannot_be_allowed(monkeypatch):
 
     first, second = asyncio.run(scenario())
     assert first and second is None
+
+
+@pytest.mark.parametrize(
+    "settings", [{}, {"permissions": None}, {"permissions": {"deny": ["Read(/tmp/**)"]}}, None]
+)
+def test_no_compaction_if_the_cli_ignores_the_rule(sent, settings):
+    async def apply(request):
+        sent.append(request)
+
+    async def read():
+        return settings
+
+    guard = CompactionGuard(apply, read)
+
+    async def scenario():
+        return await guard.compaction_started(), await guard.refusal(None)
+
+    assert asyncio.run(scenario()) == (False, None)
+    assert sent == [DENY, ALLOW]

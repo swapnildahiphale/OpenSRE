@@ -50,7 +50,6 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_files, "SHIPPED_CLAUDE_DIR", shipped)
     monkeypatch.setattr("session_scope.SESSIONS_ROOT", tmp_path / "sessions")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
     # /workspace selects sandbox mode.
     exists = os.path.exists
     monkeypatch.setattr("agent.os.path.exists", lambda path: path != "/workspace" and exists(path))
