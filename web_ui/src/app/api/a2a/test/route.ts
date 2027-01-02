@@ -50,7 +50,7 @@ function parseJson(text: string) {
   }
 }
 
-async function authHeaders(auth: A2AAuth, timeoutMs: number): Promise<Record<string, string>> {
+async function authHeaders(auth: A2AAuth, timeLeft: () => number): Promise<Record<string, string>> {
   if (auth.type === 'bearer' && auth.token) return { Authorization: `Bearer ${auth.token}` };
 
   if (auth.type === 'apikey' && auth.apiKey) {
@@ -72,7 +72,7 @@ async function authHeaders(auth: A2AAuth, timeoutMs: number): Promise<Record<str
           client_id: auth.clientId || '',
           client_secret: auth.clientSecret || '',
         }).toString(),
-        timeoutMs,
+        timeoutMs: timeLeft(),
         maxBytes: MAX_RESPONSE_BYTES,
       }),
     );
@@ -87,7 +87,9 @@ async function authHeaders(auth: A2AAuth, timeoutMs: number): Promise<Record<str
 }
 
 async function testAgent(url: string, auth: A2AAuth, timeoutMs: number): Promise<string> {
-  const headers = await authHeaders(auth, timeoutMs);
+  const deadline = performance.now() + timeoutMs;
+  const timeLeft = () => Math.max(0, Math.ceil(deadline - performance.now()));
+  const headers = await authHeaders(auth, timeLeft);
   const res = await step('Agent URL', () =>
     guardedFetch(url, {
       method: 'POST',
@@ -98,7 +100,7 @@ async function testAgent(url: string, auth: A2AAuth, timeoutMs: number): Promise
         method: 'agent/info', // pragma: allowlist secret
         params: {},
       }),
-      timeoutMs,
+      timeoutMs: timeLeft(),
       maxBytes: MAX_RESPONSE_BYTES,
     }),
   );

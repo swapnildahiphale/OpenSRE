@@ -135,6 +135,19 @@ describe('result', () => {
     expect(hits[1].headers.authorization).toBe('Bearer minted');
   });
 
+  it('has one deadline for the token request and the agent request', async () => {
+    respond = (req, res) => {
+      const answer = json(req.url === '/token' ? { access_token: 'minted' } : { jsonrpc: '2.0', result: {} });
+      setTimeout(() => answer(req, res), 400);
+    };
+    const auth = { type: 'oauth2', tokenUrl: `${origin}/token` };
+    const started = performance.now();
+    const res = await call({ url: `${origin}/agent`, auth, timeout: 0.6 });
+    expect(performance.now() - started).toBeLessThan(780);
+    expect(res.json).toEqual({ success: false, message: 'Agent URL: connection timeout' });
+    expect(hits.map((h) => h.url)).toEqual(['/token', '/agent']);
+  });
+
   it.each<[string, http.RequestListener]>([
     ['an agent error', json({ jsonrpc: '2.0', error: { code: SECRET, message: SECRET } })],
     ['another JSON document', json({ secret: SECRET })],

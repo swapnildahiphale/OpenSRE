@@ -129,7 +129,7 @@ Some features request a URL that a user typed. They run inside your network, so 
 - Only `http` and `https`, without credentials in the URL.
 - Refused by default: loopback, private, link-local, carrier-grade NAT, reserved and cloud metadata addresses, in IPv4 and IPv6. One refused address refuses the whole hostname. <!-- pragma: allowlist secret -->
 - The hostname is resolved once, and the connection goes to the addresses that were checked. A later DNS answer changes nothing.
-- Redirects are not followed. Each request has a time limit and a size limit (1 MB, attachments 100 MB).
+- Redirects are not followed. Each request has a time limit and a size limit (1 MB, attachments 100 MB). The A2A test has one time limit for the token request and the agent request together (10 seconds unless the caller sets it, at most 30).
 - The caller sees a fixed message and at most the HTTP status and a standard OAuth error code, never the response body or the network error. config-service and sre-agent log the details.
 - These requests ignore `HTTP_PROXY` / `HTTPS_PROXY`, because a proxy would resolve the hostname again.
 
